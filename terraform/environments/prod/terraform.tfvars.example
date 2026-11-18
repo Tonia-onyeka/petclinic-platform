@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored) and adjust. Contains no secrets.
+environment = "prod"
+aws_region  = "eu-central-1"
+project     = "petclinic"

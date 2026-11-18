@@ -26,6 +26,7 @@ docs/                                # Architecture docs, runbooks, ADRs
 - **Modules:** All reusable modules in `terraform/modules/`. Environments call modules.
 - **Naming:** `petclinic-{env}-{resource}` (e.g., `petclinic-dev-vpc`, `petclinic-prod-eks`)
 - **Tagging:** Every resource MUST have tags: `Project=petclinic`, `Environment={dev|prod}`, `ManagedBy=terraform`
+  - **Exception (shared state resources):** the Terraform state S3 bucket and DynamoDB lock table serve both environments, so they are tagged `Environment=shared` (`ManagedBy=bootstrap-script`, as they are created by `scripts/bootstrap-state.sh`, not Terraform). Do not use this exception for environment-specific resources.
 - **Variables:** Use `variable` blocks with `description`, `type`, and `default` where sensible
 - **Outputs:** Export IDs, ARNs, and endpoints needed by downstream modules
 - **Sensitive values:** Never hardcode secrets. Use `sensitive = true` for secret outputs.
