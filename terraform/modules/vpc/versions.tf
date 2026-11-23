@@ -5,8 +5,9 @@ terraform {
 
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = "~> 5.0"
+      source = "hashicorp/aws"
+      # >= 5.31 is required for aws_vpc_security_group_{ingress,egress}_rule.
+      version = ">= 5.31, < 6.0"
     }
   }
 }
