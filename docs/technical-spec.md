@@ -205,21 +205,31 @@ Verified against the AWS Load Balancer Controller documentation (`docs/guide/ing
 | Parameter | Dev | Prod |
 |-----------|-----|------|
 | Cluster Name | `petclinic-dev` | `petclinic-prod` |
-| Kubernetes Version | `1.29` | `1.29` |
-| API Server Endpoint | Public | Public |
+| Kubernetes Version | `1.36` | `1.36` |
+| API Server Endpoint | Public and private; public access restricted to `public_access_cidrs` | Public and private; public access restricted to `public_access_cidrs` |
 | Authentication Mode | `API_AND_CONFIG_MAP` | `API_AND_CONFIG_MAP` |
+| Bootstrap Cluster Creator Admin | `false` (explicit access entries, see [Cluster Access](#cluster-access)) | `false` (explicit access entries, see [Cluster Access](#cluster-access)) |
+| Upgrade Policy | `STANDARD` (automatic upgrade at end of standard support) | `STANDARD` (automatic upgrade at end of standard support) |
+| Bootstrap Self-managed Add-ons | `true` (default add-ons are adopted by `aws_eks_addon`) | `true` (default add-ons are adopted by `aws_eks_addon`) |
+| Secrets Encryption | AWS-owned key (EKS default envelope encryption); no customer-managed KMS key | AWS-owned key (EKS default envelope encryption); no customer-managed KMS key |
 | Cluster Logging | `api`, `audit`, `authenticator` | `api`, `audit`, `authenticator` |
+| Log Group | `/aws/eks/petclinic-dev/cluster` | `/aws/eks/petclinic-prod/cluster` |
+| Log Retention | 7 days (`log_retention_days`) | 30 days (`log_retention_days`) |
 | Subnets | Public (AZ a + b) | Public (AZ a + b) |
+
+Version, AMI and upgrade policy: [ADR-0013](#adr-index). Endpoint, access and encryption posture: [ADR-0014](#adr-index). Log retention (7 days dev, 30 days prod) was confirmed by the project owner on 2026-11-23 and mirrors the Loki retention in the backlog; it is a variable and can be changed per environment.
 
 ### Cluster IAM Role
 
-| Policy | Type |
-|--------|------|
-| `AmazonEKSClusterPolicy` | AWS Managed |
+| Item | Value |
+|------|-------|
+| Role name | `petclinic-{env}-eks-cluster-role` |
+| Trust principal | `eks.amazonaws.com` (`sts:AssumeRole`) |
+| Policy | `AmazonEKSClusterPolicy` (AWS Managed) |
 
 ### OIDC Provider
 
-Created from EKS cluster identity issuer URL. Required for IRSA (IAM Roles for Service Accounts).
+Created from EKS cluster identity issuer URL (`aws_iam_openid_connect_provider`, client ID `sts.amazonaws.com`, no thumbprint list; AWS provider 5.x allows omitting it). Required for IRSA (IAM Roles for Service Accounts).
 
 ### Managed Node Group
 
@@ -228,16 +238,24 @@ Created from EKS cluster identity issuer URL. Required for IRSA (IAM Roles for S
 | Node Group Name | `petclinic-dev-nodes` | `petclinic-prod-nodes` |
 | Instance Types | `["t4g.small"]` | `["t4g.small"]` |
 | Architecture | ARM64 (Graviton) | ARM64 (Graviton) |
-| Capacity Type | `ON_DEMAND` (free trial until Dec 2026) | `ON_DEMAND` (free trial until Dec 2026) |
+| Capacity Type | `ON_DEMAND` (free trial until 2026-12-31) | `ON_DEMAND` (free trial until 2026-12-31) |
 | Min Size | 2 | 2 |
 | Max Size | 4 | 4 |
 | Desired Size | 2 | 2 |
-| Disk Size | 20 GB | 20 GB |
-| AMI Type | `AL2_ARM_64` | `AL2_ARM_64` |
+| Disk Size | 20 GB (root volume, gp3, encrypted, set in the launch template) | 20 GB (root volume, gp3, encrypted, set in the launch template) |
+| AMI Type | `AL2023_ARM_64_STANDARD` | `AL2023_ARM_64_STANDARD` |
+| Launch Template | Required: attaches the Terraform node SG (see [Node Security Group Requirement](#node-security-group-requirement)) | Required: attaches the Terraform node SG |
+| IMDS | IMDSv2 required; hop limit `node_imds_hop_limit`, default `1` | IMDSv2 required; hop limit `node_imds_hop_limit`, default `1` |
+| Node Labels | `environment`, `managed-by` | `environment`, `managed-by` |
 
-> **Cost note:** t4g.small instances (2 vCPU, 2 GiB) are eligible for the AWS Graviton free trial (750 hrs/month until Dec 2026). Both dev and prod use identical sizing — this is a cost optimization for a learning project. In production, you would use larger instances (e.g., m7g.xlarge). Students should understand this trade-off.
+> **Cost note:** t4g.small instances (2 vCPU, 2 GiB) are eligible for the AWS Graviton free trial: AWS states "free for up to 750 hours / month until Dec 31st 2026" ([aws.amazon.com/ec2/instance-types/t4](https://aws.amazon.com/ec2/instance-types/t4/), checked 2026-11-23). 750 hours is about one instance running continuously (744 hours in a 31-day month). If the hours are pooled across instances (not confirmed here; check the AWS FAQ), the trial covers about one node, not the four nodes of two environments. It ends on 2026-12-31. The EKS control plane is not covered by the trial. Both dev and prod use identical sizing — this is a cost optimization for a learning project. In production, you would use larger instances (e.g., m7g.xlarge). Students should understand this trade-off.
 
 ### Node IAM Role Policies
+
+| Item | Value |
+|------|-------|
+| Role name | `petclinic-{env}-eks-node-role` |
+| Trust principal | `ec2.amazonaws.com` (`sts:AssumeRole`) |
 
 | Policy | Type |
 |--------|------|
@@ -254,11 +272,15 @@ Created from EKS cluster identity issuer URL. Required for IRSA (IAM Roles for S
 | `vpc-cni` | Pod networking | No |
 | `aws-ebs-csi-driver` | EBS PersistentVolumes (Prometheus, Grafana) | Yes (`AmazonEBSCSIDriverPolicy`) |
 
-Add-on versions pinned (not `latest`). Resolve conflicts strategy: `OVERWRITE` for initial setup.
+Add-on versions pinned (not `latest`); pinned versions are specific to the cluster Kubernetes version and are looked up with the read-only `aws eks describe-addon-versions --kubernetes-version 1.36` call (PETPLAT-84). Resolve conflicts strategy: `OVERWRITE` for initial setup (`resolve_conflicts_on_create` and `resolve_conflicts_on_update`).
+
+The cluster is created with `bootstrap_self_managed_addons = true`, so EKS installs the default `vpc-cni`, `kube-proxy` and `coredns` add-ons itself. The `aws_eks_addon` resources (PETPLAT-84) adopt them with `OVERWRITE`. This setting is fixed at cluster creation; do not change it on an existing cluster. The `coredns` add-on stays degraded until nodes exist, so the add-on resources depend on the node group.
+
+The EBS CSI role is `petclinic-{env}-ebs-csi-role` and is created in the EKS module (PETPLAT-84). With `node_imds_hop_limit = 1`, verify that the EBS CSI node plugin works (EKS 1.34 and later expect the node plugin to reach the instance metadata service) during dev testing. Raise the hop limit to 2 only if that verification fails.
 
 ### Node Security Group Requirement
 
-*Proposed implementation requirement for future EKS work (ADR-0012). Not yet recorded as acceptance criteria in the Jira backlog (PETPLAT-12 / PETPLAT-13 are unchanged).*
+*Approved implementation requirement (ADR-0012, confirmed 2026-11-23). It implements the existing PETPLAT-12 criterion "Cluster security group attached" and PETPLAT-13 criterion "Node security group attached"; the Jira backlog is unchanged.*
 
 With ALB `target-type: ip`, the ALB reaches pods on their ENIs, and pod ENIs inherit the node's security groups. The Terraform security-group rules (ALB to pods on TCP 8080, RDS 3306 from nodes) therefore only work if the nodes actually carry the Terraform `eks_node` SG.
 
@@ -266,8 +288,24 @@ With ALB `target-type: ip`, the ALB reaches pods on their ENIs, and pod ENIs inh
 |-------------|--------|
 | Node group SG | The managed node group MUST attach `module.vpc.eks_node_sg_id`. EKS managed node groups do not accept a security group directly, so use an `aws_launch_template` with `vpc_security_group_ids = [eks_node_sg_id]` and reference it from `aws_eks_node_group` |
 | Cluster additional SG | Pass `module.vpc.eks_cluster_sg_id` in the cluster's `vpc_config.security_group_ids` so the control plane ENIs carry the cluster SG that the node SG trusts |
-| Launch template settings | Must also carry the settings the spec requires for the node group: disk size 20 GB with encryption, ARM64 AMI, and tags (`Project`, `Environment`, `ManagedBy`) via `tag_specifications` |
+| Launch template settings | Must also carry the settings the spec requires for the node group: root volume 20 GB gp3 with encryption (so the node group's own `disk_size` argument is not used), IMDSv2 required with hop limit `node_imds_hop_limit` (default `1`), and tags (`Project`, `Environment`, `ManagedBy`) via `tag_specifications` for instances and volumes. The AMI is selected by `ami_type = AL2023_ARM_64_STANDARD` on the node group; the launch template sets no `image_id` |
 | Verification | After apply, confirm a pod ENI lists the `eks_node` SG, and that the ALB target group reports `healthy` targets on port 8080 |
+
+### Cluster Access
+
+Decisions are recorded in [ADR-0014](#adr-index).
+
+| Setting | Value |
+|---------|-------|
+| API endpoint | Public and private access both enabled. Nodes reach the API through the cluster network interfaces (private path), which the cluster SG rule `443 from EKS Node SG` covers |
+| Public access CIDRs | Variable `public_access_cidrs`: no default; an empty list and `0.0.0.0/0` are rejected. Set per environment in the git-ignored `terraform.tfvars` to the operator CIDR. **Unresolved:** the operator CIDR is not yet known; it is set at deployment preparation |
+| Authentication mode | `API_AND_CONFIG_MAP` |
+| Cluster creator admin | `bootstrap_cluster_creator_admin_permissions = false`. Administrators are explicit `aws_eks_access_entry` plus `aws_eks_access_policy_association` resources |
+| Administrator entries | Variable `access_entries` (map of `principal_arn` and policy; default policy `arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy`, cluster scope). At least one entry is required, so a cluster cannot be created without an administrator |
+| Principal ARN | An IAM role or IAM user ARN, never an assumed-role session ARN. The administrator ARN is supplied through `terraform.tfvars`; it is intentionally not recorded in this document or in code. **Unresolved:** the administrator principal ARN has not yet been confirmed by the project owner |
+| Node role | Managed node groups receive their node access entry from EKS automatically; no explicit entry is needed |
+| Kubeconfig | Module output `kubeconfig_command`: `aws eks update-kubeconfig --name petclinic-{env} --region eu-central-1` |
+| Operations | Adding, removing and recovering access: `docs/runbook.md` (created by PETPLAT-14; does not exist yet) |
 
 ---
 
@@ -972,6 +1010,8 @@ Loki receives logs from FluentBit and exposes them as a Grafana datasource. Log-
 
 Five IAM Roles for Service Accounts, each with OIDC trust policy scoped to a specific Kubernetes ServiceAccount. FluentBit no longer requires an IRSA role — it sends logs to Loki in-cluster.
 
+Ownership: the `eks` module creates the OIDC provider and the EBS CSI role (PETPLAT-84) and exports `oidc_provider_arn` and `oidc_provider_url`. The ESO, AWS Load Balancer Controller, ArgoCD and Karpenter roles are created by their own stories using those outputs.
+
 | Role Name Pattern | K8s ServiceAccount | Namespace | IAM Policy | Used By |
 |-------------------|--------------------|-----------|------------|---------|
 | `petclinic-{env}-eso-role` | `external-secrets-sa` | `external-secrets` | `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` on `arn:aws:secretsmanager:eu-central-1:{account}:secret:petclinic/*` | ESO |
@@ -1145,7 +1185,10 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 | Output | Type | Description |
 |--------|------|-------------|
 | `vpc_id` | string | VPC ID |
+| `subnet_ids` | list(string) | Public subnet IDs (alias of `public_subnet_ids`, required by the PETPLAT-6 acceptance criteria) |
 | `public_subnet_ids` | list(string) | Public subnet IDs |
+| `internet_gateway_id` | string | Internet gateway ID |
+| `public_route_table_id` | string | Public route table ID |
 | `eks_cluster_sg_id` | string | EKS cluster security group ID |
 | `eks_node_sg_id` | string | EKS node security group ID |
 | `rds_sg_id` | string | RDS security group ID |
@@ -1155,31 +1198,43 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 
 **Path:** `terraform/modules/eks/`
 
+**Provider:** `hashicorp/aws >= 5.100.0, < 6.0` (the locked version is 5.100.0; no 6.x upgrade). The cluster name is `{project}-{environment}` and must equal the name the `vpc` module uses in the `kubernetes.io/cluster/{name}` subnet tag.
+
 | Input Variable | Type | Description | Default |
 |---------------|------|-------------|---------|
 | `project` | string | Project name | `"petclinic"` |
-| `environment` | string | Environment | — |
-| `cluster_version` | string | Kubernetes version | `"1.29"` |
+| `environment` | string | Environment (`dev` or `prod`, validated) | — |
+| `cluster_version` | string | Kubernetes version | `"1.36"` |
 | `subnet_ids` | list(string) | Subnet IDs for cluster | — |
-| `cluster_sg_id` | string | Cluster security group ID | — |
-| `node_sg_id` | string | Node security group ID | — |
+| `cluster_sg_id` | string | Cluster security group ID (added as an additional cluster SG) | — |
+| `node_sg_id` | string | Node security group ID (attached through the launch template) | — |
+| `public_access_cidrs` | list(string) | CIDRs allowed to reach the public API endpoint; empty list and `0.0.0.0/0` rejected | — (required) |
+| `log_retention_days` | number | Retention of the control-plane log group | `7` (prod sets `30`) |
+| `access_entries` | map(object) | Explicit EKS access entries: `principal_arn` and optional `policy_arn` (default `AmazonEKSClusterAdminPolicy`); at least one entry required | — (required) |
+| `addon_versions` | object | Pinned versions for `coredns`, `kube-proxy`, `vpc-cni` and `aws-ebs-csi-driver` (resolved in PETPLAT-84) | pinned for 1.36 |
 | `node_instance_types` | list(string) | Instance types for nodes | `["t4g.small"]` |
-| `node_ami_type` | string | AMI type for nodes | `"AL2_ARM_64"` |
+| `node_ami_type` | string | AMI type for nodes; only `AL2023_ARM_64_STANDARD` is accepted | `"AL2023_ARM_64_STANDARD"` |
 | `node_min_size` | number | Min node count | `2` |
 | `node_max_size` | number | Max node count | `4` |
 | `node_desired_size` | number | Desired node count | `2` |
-| `node_disk_size` | number | Disk size in GB | `20` |
+| `node_disk_size` | number | Root volume size in GB (launch template) | `20` |
+| `node_imds_hop_limit` | number | IMDS hop limit on nodes | `1` |
 | `tags` | map(string) | Additional tags | `{}` |
 
 | Output | Type | Description |
 |--------|------|-------------|
 | `cluster_name` | string | EKS cluster name |
+| `cluster_arn` | string | EKS cluster ARN |
 | `cluster_endpoint` | string | EKS API endpoint |
 | `cluster_ca_certificate` | string | Cluster CA certificate (base64) |
+| `cluster_security_group_id` | string | EKS-managed cluster security group ID |
 | `oidc_provider_arn` | string | OIDC provider ARN |
 | `oidc_provider_url` | string | OIDC provider URL |
 | `node_group_name` | string | Managed node group name |
 | `node_role_arn` | string | Node IAM role ARN |
+| `node_role_name` | string | Node IAM role name |
+| `ebs_csi_role_arn` | string | EBS CSI driver IRSA role ARN |
+| `kubeconfig_command` | string | `aws eks update-kubeconfig` command for the cluster |
 
 ### Module: `ecr`
 
@@ -1572,3 +1627,5 @@ Architecture Decision Records are stored in `docs/adr/`.
 | ADR-0010 | ECR Private (production-correct pattern) | Accepted | Private ECR teaches the production pattern: IAM-controlled access, lifecycle policies, scan-on-push, tag immutability. Cost: ~$1/month — negligible. |
 | ADR-0011 | Secrets Manager for secrets storage | Accepted | Industry-standard secrets management ($0.40/secret/month, ~$1.20 total). Built-in rotation capability, fine-grained IAM. Teaches students the production-grade approach. |
 | ADR-0012 | ALB `ip` target type and Terraform-owned ALB security groups | Accepted | ALB targets pod IPs on 8080; no NodePort rules. Terraform owns the ALB SG and ALB-to-node rules; the Ingress sets `security-groups` and `manage-backend-security-group-rules: "false"`. Node group must use the Terraform node SG. |
+| ADR-0013 | EKS Kubernetes 1.36 with AL2023 ARM64 nodes | Accepted | Replaces the 1.29 and `AL2_ARM_64` values (both past AWS support). Upgrade policy `STANDARD`: the control plane auto-upgrades at end of standard support; nodes do not. Add-on versions are pinned per Kubernetes version. Details: `docs/adr/0013-eks-1-36-al2023-arm64-nodes.md`. |
+| ADR-0014 | EKS endpoint, access and encryption posture | Accepted | Public and private API endpoint with restricted public CIDRs; explicit access entries with creator admin disabled; AWS-owned key for secrets envelope encryption (no customer KMS key); IMDSv2 with configurable hop limit (default 1); control-plane log group with 7-day (dev) and 30-day (prod) retention. Details: `docs/adr/0014-eks-endpoint-access-and-encryption-posture.md`. |

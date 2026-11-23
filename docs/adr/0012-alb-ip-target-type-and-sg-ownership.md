@@ -6,7 +6,15 @@
 **Status:** Accepted
 **Date:** 2026-11-23
 **Related:** [ADR-0001](../technical-spec.md#adr-index), PETPLAT-8, PETPLAT-12, PETPLAT-13, PETPLAT-29, PETPLAT-30
-**Backlog note:** `docs/jira-backlog.md` is unchanged by this ADR. The follow-up requirements for PETPLAT-12/13 (node SG via launch template), PETPLAT-29 (pin controller version) and PETPLAT-30 (Ingress annotations) are recorded here and in `docs/technical-spec.md` only. They are proposed backlog changes awaiting approval, not accepted acceptance criteria.
+**Backlog note:** `docs/jira-backlog.md` is unchanged by this ADR and its acceptance criteria stand. The node group requirement (PETPLAT-12/13: attach the Terraform node SG through an `aws_launch_template`) was approved on 2026-11-23 as the implementation of the existing criteria "Cluster security group attached" (PETPLAT-12) and "Node security group attached" (PETPLAT-13). The follow-ups for PETPLAT-29 (pin controller version) and PETPLAT-30 (Ingress annotations) are recorded here and in `docs/technical-spec.md` only; they have not been added to the backlog.
+
+## Table of Contents
+
+1. [Context](#context)
+2. [Decision](#decision)
+3. [Rationale](#rationale)
+4. [Consequences](#consequences)
+5. [Verification](#verification)
 
 ## Context
 
