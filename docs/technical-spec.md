@@ -157,7 +157,7 @@ Four security groups per environment. Security groups are the **primary access c
 | All from cluster SG | Ingress | All | All | EKS Cluster SG |
 | Inter-node communication | Ingress | All | All | Self (EKS Node SG) |
 | Kubelet API from cluster | Ingress | TCP | 10250 | EKS Cluster SG |
-| NodePort services | Ingress | TCP | 30000-32767 | ALB SG |
+| ALB to pods (traffic and health checks) | Ingress | TCP | 8080 | ALB SG |
 | All outbound | Egress | All | All | `0.0.0.0/0` |
 
 ### RDS Security Group
@@ -175,8 +175,26 @@ Four security groups per environment. Security groups are the **primary access c
 |------|------|----------|------|--------------------|
 | HTTP from internet | Ingress | TCP | 80 | `0.0.0.0/0` |
 | HTTPS from internet | Ingress | TCP | 443 | `0.0.0.0/0` |
-| To nodes (target group) | Egress | TCP | 30000-32767 | EKS Node SG |
-| Health checks to nodes | Egress | TCP | 8080 | EKS Node SG |
+| ALB to pods (traffic and health checks) | Egress | TCP | 8080 | EKS Node SG |
+
+**No NodePort rules.** The ALB uses `target-type: ip` and every Service is ClusterIP, so nothing listens on 30000-32767 and no rule opens that range. Port 8080 carries both api-gateway traffic and health checks (`healthcheck-port: "8080"`). See [ADR-0012](#adr-index).
+
+### VPC Default Security Group
+
+The security group AWS creates automatically with each VPC is managed by Terraform (`aws_default_security_group`) and all of its ingress and egress rules are removed. It is intentionally left unused: no resource is attached to it, and the four dedicated security groups above are the only ones that control traffic. It is tagged `petclinic-{env}-default-sg-unused` and is in addition to the four security groups per environment.
+
+### ALB Security Group Ownership
+
+Terraform owns the ALB security group and all ALB-to-node rules (ADR-0012). The AWS Load Balancer Controller must not create or modify security groups for the petclinic ALB.
+
+| Concern | Decision |
+|---------|----------|
+| Frontend (ALB) SG | The Terraform `alb` SG (`alb_sg_id`), attached via the Ingress annotation `alb.ingress.kubernetes.io/security-groups` |
+| Backend rules on node SG | Terraform only (`ALB to pods`, TCP 8080). The Ingress sets `alb.ingress.kubernetes.io/manage-backend-security-group-rules: "false"` explicitly |
+| Controller auto-created SG | Not used. Omitting the `security-groups` annotation would make the controller create its own frontend SG and edit the node/pod SG, leaving the Terraform ALB SG unused |
+| Node SG on pod ENIs | Required. The managed node group must use the Terraform `eks_node` SG (see [Node Security Group Requirement](#node-security-group-requirement)) |
+
+Verified against the AWS Load Balancer Controller documentation (`docs/guide/ingress/annotations.md`, `docs/deploy/security_groups.md`): with a custom `security-groups` annotation the controller adds no backend rules by default, and `manage-backend-security-group-rules` applies only in that case. The controller version is not yet pinned. Proposed follow-up (not yet in the Jira backlog): pin the controller version when it is installed (PETPLAT-29) and re-check these annotations against that release.
 
 ---
 
@@ -237,6 +255,19 @@ Created from EKS cluster identity issuer URL. Required for IRSA (IAM Roles for S
 | `aws-ebs-csi-driver` | EBS PersistentVolumes (Prometheus, Grafana) | Yes (`AmazonEBSCSIDriverPolicy`) |
 
 Add-on versions pinned (not `latest`). Resolve conflicts strategy: `OVERWRITE` for initial setup.
+
+### Node Security Group Requirement
+
+*Proposed implementation requirement for future EKS work (ADR-0012). Not yet recorded as acceptance criteria in the Jira backlog (PETPLAT-12 / PETPLAT-13 are unchanged).*
+
+With ALB `target-type: ip`, the ALB reaches pods on their ENIs, and pod ENIs inherit the node's security groups. The Terraform security-group rules (ALB to pods on TCP 8080, RDS 3306 from nodes) therefore only work if the nodes actually carry the Terraform `eks_node` SG.
+
+| Requirement | Detail |
+|-------------|--------|
+| Node group SG | The managed node group MUST attach `module.vpc.eks_node_sg_id`. EKS managed node groups do not accept a security group directly, so use an `aws_launch_template` with `vpc_security_group_ids = [eks_node_sg_id]` and reference it from `aws_eks_node_group` |
+| Cluster additional SG | Pass `module.vpc.eks_cluster_sg_id` in the cluster's `vpc_config.security_group_ids` so the control plane ENIs carry the cluster SG that the node SG trusts |
+| Launch template settings | Must also carry the settings the spec requires for the node group: disk size 20 GB with encryption, ARM64 AMI, and tags (`Project`, `Environment`, `ManagedBy`) via `tag_specifications` |
+| Verification | After apply, confirm a pod ENI lists the `eks_node` SG, and that the ALB target group reports `healthy` targets on port 8080 |
 
 ---
 
@@ -493,6 +524,8 @@ spec:
 kubernetes.io/ingress.class: alb
 alb.ingress.kubernetes.io/scheme: internet-facing
 alb.ingress.kubernetes.io/target-type: ip
+alb.ingress.kubernetes.io/security-groups: "{alb-sg-id}"   # Terraform output alb_sg_id (ADR-0012)
+alb.ingress.kubernetes.io/manage-backend-security-group-rules: "false"
 alb.ingress.kubernetes.io/certificate-arn: "{acm-certificate-arn}"
 alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
 alb.ingress.kubernetes.io/ssl-redirect: "443"
@@ -507,6 +540,8 @@ alb.ingress.kubernetes.io/healthcheck-port: "8080"
 | `/` | `api-gateway` | 8080 |
 
 All routing to backend services is handled by the API Gateway (Spring Cloud Gateway), not by the ALB Ingress.
+
+With `target-type: ip` the ALB registers pod IPs and sends traffic and health checks straight to container port 8080. All Services are ClusterIP; there are no NodePort Services.
 
 ---
 
@@ -1536,3 +1571,4 @@ Architecture Decision Records are stored in `docs/adr/`.
 | ADR-0009 | Karpenter over Cluster Autoscaler | Accepted | Faster node provisioning, better Spot diversification, EC2 Fleet API. Industry trend replacing CAS. Trade-off: more complex IAM setup. |
 | ADR-0010 | ECR Private (production-correct pattern) | Accepted | Private ECR teaches the production pattern: IAM-controlled access, lifecycle policies, scan-on-push, tag immutability. Cost: ~$1/month — negligible. |
 | ADR-0011 | Secrets Manager for secrets storage | Accepted | Industry-standard secrets management ($0.40/secret/month, ~$1.20 total). Built-in rotation capability, fine-grained IAM. Teaches students the production-grade approach. |
+| ADR-0012 | ALB `ip` target type and Terraform-owned ALB security groups | Accepted | ALB targets pod IPs on 8080; no NodePort rules. Terraform owns the ALB SG and ALB-to-node rules; the Ingress sets `security-groups` and `manage-backend-security-group-rules: "false"`. Node group must use the Terraform node SG. |
