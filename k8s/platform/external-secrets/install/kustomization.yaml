@@ -1,0 +1,58 @@
+# External Secrets Operator v2.13.0, "kubectl apply (CRDs + controller)" (PETPLAT-34, ADR-0017).
+#
+# external-secrets.yaml is the upstream release manifest. It is not stored in the repository:
+# scripts/install-eso.sh downloads it next to a copy of this directory, verifies its checksum and
+# renders it with this file. Upstream renders everything into the "default" namespace; this moves
+# it to "external-secrets". The "test" operations make a changed upstream layout fail loudly.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: external-secrets
+resources:
+  - namespace.yaml
+  - external-secrets.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: petclinic
+    includeSelectors: false
+    includeTemplates: true
+patches:
+  # Namespace names inside container arguments are not rewritten by "namespace:" above.
+  - target:
+      kind: Deployment
+      name: external-secrets-cert-controller
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/3
+        value: --service-namespace=default
+      - op: replace
+        path: /spec/template/spec/containers/0/args/3
+        value: --service-namespace=external-secrets
+      - op: test
+        path: /spec/template/spec/containers/0/args/5
+        value: --secret-namespace=default
+      - op: replace
+        path: /spec/template/spec/containers/0/args/5
+        value: --secret-namespace=external-secrets
+  - target:
+      kind: Deployment
+      name: external-secrets-webhook
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/2
+        value: --dns-name=external-secrets-webhook.default.svc
+      - op: replace
+        path: /spec/template/spec/containers/0/args/2
+        value: --dns-name=external-secrets-webhook.external-secrets.svc
+  # Project rule: every container has requests and limits (memory 128Mi / 512Mi).
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests:
+            cpu: 20m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 512Mi

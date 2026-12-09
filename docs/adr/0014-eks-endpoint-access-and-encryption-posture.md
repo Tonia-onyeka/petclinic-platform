@@ -28,7 +28,7 @@
 1. **Public and private endpoint access are both enabled.** Public access is restricted to the CIDRs in `public_access_cidrs`. The variable has no default, and an empty list or `0.0.0.0/0` is rejected. Nodes use the private path through the cluster network interfaces; the existing cluster SG rule (443 from the node SG) covers it. The operator CIDR is set in the git-ignored `terraform.tfvars` at deployment preparation. **Unresolved:** the operator CIDR is not yet known.
 2. **Explicit access entries.** `authentication_mode = API_AND_CONFIG_MAP` (as in the spec) and `bootstrap_cluster_creator_admin_permissions = false`. Administrators are `aws_eks_access_entry` and `aws_eks_access_policy_association` resources (`AmazonEKSClusterAdminPolicy`, cluster scope) from the `access_entries` variable, which requires at least one entry. The principal must be an IAM role or user ARN, not an assumed-role session ARN. The ARN is supplied through tfvars and is not recorded in the repository. **Unresolved:** the administrator principal ARN has not yet been confirmed by the project owner; no cluster can be created until it is supplied.
 3. **Secrets encryption uses the AWS-owned key** (EKS default envelope encryption). There is no `encryption_config` block and no customer-managed KMS key, so no key cost, key policy or rotation to operate.
-4. **Nodes use IMDSv2 only**, with `node_imds_hop_limit` configurable (default `1`) so pods cannot reach the node's instance metadata. The EBS CSI node plugin must be verified against hop limit 1 during dev testing; raise the hop limit to 2 only if that verification fails. The AWS Load Balancer Controller (PETPLAT-29) must then be given the VPC ID and region explicitly.
+4. **Nodes use IMDSv2 only**, with `node_imds_hop_limit` configurable (default `1`) so pods cannot reach the node's instance metadata. AWS documents that the EBS CSI node plugin must be able to reach the instance metadata service for the node-allocatable feature (enabled by default on EKS 1.34 and later, driver 1.46.0 and later; source: [AWS Storage Blog](https://aws.amazon.com/blogs/storage/improve-kubernetes-pod-scheduling-accuracy-using-amazon-ebs/)). Whether the node DaemonSet runs with host networking, which would make the hop limit irrelevant, was not verified. There is no evidence that hop limit 1 breaks the driver, so the default stays 1. The plugin must be verified against hop limit 1 during dev testing (commands under Verification); raise the hop limit to 2 only if that verification fails. The AWS Load Balancer Controller (PETPLAT-29) must then be given the VPC ID and region explicitly.
 5. **Control-plane logs** (`api`, `audit`, `authenticator`) go to the log group `/aws/eks/petclinic-{env}/cluster` with `log_retention_days`: 7 for dev and 30 for prod (confirmed by the project owner on 2026-11-23). The values mirror the Loki retention in the backlog and are variables.
 
 ## Consequences
@@ -40,8 +40,8 @@
 
 **Negative / obligations**
 - Infrastructure scanners will flag the public endpoint and the absence of a customer-managed key. Both are accepted by this ADR.
-- If the operator's public IP changes, `kubectl` stops working until the CIDR is updated and applied. Terraform and ArgoCD are unaffected, because neither uses the public endpoint.
-- If the administrator ARN is wrong, the cluster has no working administrator. An IAM administrator can add an access entry with the AWS CLI (`aws eks create-access-entry`); the procedure will be documented in `docs/runbook.md`, which does not exist yet and is created by PETPLAT-14 (future work). Treat `bootstrap_cluster_creator_admin_permissions` as a create-time setting.
+- If the operator's public IP changes, `kubectl` stops working until the CIDR is updated and applied. Terraform and ArgoCD are unaffected, because neither uses the public endpoint. This holds only while no Terraform root module configures a `kubernetes` or `helm` provider against the cluster; if one is added, an operator IP change also blocks `terraform apply`.
+- If the administrator ARN is wrong, the cluster has no working administrator. An IAM administrator can add an access entry with the AWS CLI (`aws eks create-access-entry`); the procedure is in [`docs/runbook.md`](../runbook.md) (PETPLAT-14). Treat `bootstrap_cluster_creator_admin_permissions` as a create-time setting.
 - The AWS-owned key gives no key policy control and no key-usage audit trail for secrets encryption. Revisit if a compliance requirement appears (the EKS-managed key can then be replaced with a customer-managed key).
 - Hop limit 1 may break workloads that read instance metadata from a pod; the fallback is hop limit 2, which exposes the node role to pods and should be a conscious change.
 
@@ -59,6 +59,11 @@ aws eks list-access-entries --cluster-name petclinic-dev --region eu-central-1
 
 # Log group retention
 aws logs describe-log-groups --log-group-name-prefix /aws/eks/petclinic-dev/cluster --region eu-central-1 --query 'logGroups[].retentionInDays'
+
+# EBS CSI driver under hop limit 1 (dev): add-on status, pods, and any metadata (IMDS) errors in the logs
+aws eks describe-addon --cluster-name petclinic-dev --addon-name aws-ebs-csi-driver --region eu-central-1 --query 'addon.{status:status,version:addonVersion,issues:health.issues}'
+kubectl get all -l app.kubernetes.io/name=aws-ebs-csi-driver -n kube-system
+kubectl logs -n kube-system -l app.kubernetes.io/name=aws-ebs-csi-driver --all-containers --tail=100
 ```
 
-Expected: private and public both `true` with only the operator CIDRs, `API_AND_CONFIG_MAP` with creator bootstrap `false`, the listed administrator entries, and retention `7` (dev) or `30` (prod).
+Expected: private and public both `true` with only the operator CIDRs, `API_AND_CONFIG_MAP` with creator bootstrap `false`, the listed administrator entries, and retention `7` (dev) or `30` (prod). For the EBS CSI driver: add-on status `ACTIVE` with no issues, all driver pods `Running`, and no instance-metadata errors in the logs; a test PersistentVolumeClaim must bind and attach. If metadata errors appear, set `node_imds_hop_limit = 2` for dev as a conscious change and record the evidence here. Changing the hop limit changes the launch template version and therefore replaces every node, one at a time.

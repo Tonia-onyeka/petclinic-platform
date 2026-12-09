@@ -1,0 +1,276 @@
+# Dev application overlay (PETPLAT-45). Settings and Helm mapping: docs/kubernetes-overlays.md
+# Render without a cluster:  kubectl kustomize k8s/overlays/dev
+# Deploys 7 services. genai-service is left out of Dev because there is no OpenAI API key yet.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: petclinic-dev
+resources:
+  - ../../base
+replicas:
+  - name: config-server
+    count: 1
+  - name: discovery-server
+    count: 1
+  - name: customers-service
+    count: 1
+  - name: visits-service
+    count: 1
+  - name: vets-service
+    count: 1
+  - name: api-gateway
+    count: 1
+  - name: admin-server
+    count: 1
+# One entry per service. newTag is the tag pushed to the petclinic-dev ECR repositories by
+# PETPLAT-85. Never use "latest".
+images:
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/config-server:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/config-server
+    newTag: "e8b747a"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/discovery-server:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/discovery-server
+    newTag: "e8b747a"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/customers-service:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/customers-service
+    newTag: "e8b747a"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/visits-service:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/visits-service
+    newTag: "e8b747a"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/vets-service:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/vets-service
+    newTag: "e8b747a"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/api-gateway:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/api-gateway
+    newTag: "e8b747a"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/admin-server:<TAG>"
+    newName: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev/admin-server
+    newTag: "e8b747a"
+patches:
+  # Remove genai-service from Dev (base and Prod keep it). To restore it, delete these four patches,
+  # add its replicas and images entries, and restore its ExternalSecret in ./external-secrets.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: genai-service
+        namespace: petclinic-ENV
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: genai-service
+        namespace: petclinic-ENV
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: genai-service
+        namespace: petclinic-ENV
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: genai-service
+        namespace: petclinic-ENV
+      $patch: delete
+  # RDS endpoint, once for all three database services. Get it with
+  # "terraform -chdir=terraform/environments/dev output -raw rds_endpoint".
+  - target:
+      kind: ConfigMap
+      name: (customers|visits|vets)-service
+    patch: |-
+      - op: replace
+        path: /data/SPRING_DATASOURCE_URL
+        value: jdbc:mysql://petclinic-dev-mysql.crwck0ke4hkc.eu-central-1.rds.amazonaws.com:3306/petclinic
+  # Admin Server (dev): config-server and discovery-server do not register in Eureka, so their
+  # addresses are added through Spring Cloud simple discovery. Eureka discovery is unchanged.
+  - target:
+      kind: ConfigMap
+      name: admin-server
+    patch: |-
+      - op: add
+        path: /data/SPRING_CLOUD_DISCOVERY_CLIENT_SIMPLE_INSTANCES_CONFIGSERVER_0_URI
+        value: http://config-server:8888
+      - op: add
+        path: /data/SPRING_CLOUD_DISCOVERY_CLIENT_SIMPLE_INSTANCES_DISCOVERYSERVER_0_URI
+        value: http://discovery-server:8761
+  - target:
+      kind: Deployment
+      name: admin-server
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SPRING_CLOUD_DISCOVERY_CLIENT_SIMPLE_INSTANCES_CONFIGSERVER_0_URI
+          valueFrom:
+            configMapKeyRef:
+              name: admin-server
+              key: SPRING_CLOUD_DISCOVERY_CLIENT_SIMPLE_INSTANCES_CONFIGSERVER_0_URI
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SPRING_CLOUD_DISCOVERY_CLIENT_SIMPLE_INSTANCES_DISCOVERYSERVER_0_URI
+          valueFrom:
+            configMapKeyRef:
+              name: admin-server
+              key: SPRING_CLOUD_DISCOVERY_CLIENT_SIMPLE_INSTANCES_DISCOVERYSERVER_0_URI
+  # Config Server (dev): no Actuator, so /actuator/health is a Git-backed config lookup. Liveness uses
+  # the static page so a GitHub problem does not restart the pod. Startup and readiness keep the base path.
+  # They allow 10 s per request for slow Git lookups, and startup allows about 6 minutes.
+  - target:
+      kind: Deployment
+      name: config-server
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: config-server
+      - op: replace
+        path: /spec/template/spec/containers/0/livenessProbe/httpGet/path
+        value: /index.html
+      - op: replace
+        path: /spec/template/spec/containers/0/startupProbe/timeoutSeconds
+        value: 10
+      - op: replace
+        path: /spec/template/spec/containers/0/startupProbe/failureThreshold
+        value: 36
+      - op: replace
+        path: /spec/template/spec/containers/0/readinessProbe/timeoutSeconds
+        value: 10
+  # Visits (dev, two-node plan): run in eu-central-1a, which has the memory headroom. Updates replace
+  # the pod instead of adding a second one, so Visits is briefly unavailable during an update.
+  - target:
+      kind: Deployment
+      name: visits-service
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: visits-service
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value:
+          topology.kubernetes.io/zone: eu-central-1a
+      - op: add
+        path: /spec/strategy
+        value:
+          type: RollingUpdate
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 1
+  # Discovery Server (dev): bound each Config Server check to 10 s so a hung request is retried.
+  - target:
+      kind: Deployment
+      name: discovery-server
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/0/name
+        value: wait-for-config-server
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command/2
+        value: until timeout 10 wget -q -O /dev/null http://config-server:8888/actuator/health; do sleep 5; done
+  # Admin Server (dev): bound each dependency check to 10 s so a hung request is retried.
+  - target:
+      kind: Deployment
+      name: admin-server
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/0/name
+        value: wait-for-config-server
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command/2
+        value: until timeout 10 wget -q -O /dev/null http://config-server:8888/actuator/health; do sleep 5; done
+      - op: test
+        path: /spec/template/spec/initContainers/1/name
+        value: wait-for-discovery-server
+      - op: replace
+        path: /spec/template/spec/initContainers/1/command/2
+        value: until timeout 10 wget -q -O /dev/null http://discovery-server:8761/actuator/health; do sleep 5; done
+  # Customers Service (dev): bound each dependency check to 10 s so a hung request is retried.
+  - target:
+      kind: Deployment
+      name: customers-service
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/0/name
+        value: wait-for-config-server
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command/2
+        value: until timeout 10 wget -q -O /dev/null http://config-server:8888/actuator/health; do sleep 5; done
+      - op: test
+        path: /spec/template/spec/initContainers/1/name
+        value: wait-for-discovery-server
+      - op: replace
+        path: /spec/template/spec/initContainers/1/command/2
+        value: until timeout 10 wget -q -O /dev/null http://discovery-server:8761/actuator/health; do sleep 5; done
+  # Vets Service (dev): bound each dependency check to 10 s so a hung request is retried.
+  - target:
+      kind: Deployment
+      name: vets-service
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/0/name
+        value: wait-for-config-server
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command/2
+        value: until timeout 10 wget -q -O /dev/null http://config-server:8888/actuator/health; do sleep 5; done
+      - op: test
+        path: /spec/template/spec/initContainers/1/name
+        value: wait-for-discovery-server
+      - op: replace
+        path: /spec/template/spec/initContainers/1/command/2
+        value: until timeout 10 wget -q -O /dev/null http://discovery-server:8761/actuator/health; do sleep 5; done
+  # Visits Service (dev): bound each dependency check to 10 s so a hung request is retried.
+  - target:
+      kind: Deployment
+      name: visits-service
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/0/name
+        value: wait-for-config-server
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command/2
+        value: until timeout 10 wget -q -O /dev/null http://config-server:8888/actuator/health; do sleep 5; done
+      - op: test
+        path: /spec/template/spec/initContainers/1/name
+        value: wait-for-discovery-server
+      - op: replace
+        path: /spec/template/spec/initContainers/1/command/2
+        value: until timeout 10 wget -q -O /dev/null http://discovery-server:8761/actuator/health; do sleep 5; done
+      - op: test
+        path: /spec/template/spec/initContainers/2/name
+        value: wait-for-customers-service
+      - op: replace
+        path: /spec/template/spec/initContainers/2/command/2
+        value: until timeout 10 wget -q -O /dev/null http://customers-service:8081/actuator/health; do sleep 5; done
+  # API Gateway (dev): bound each dependency check to 10 s so a hung request is retried.
+  - target:
+      kind: Deployment
+      name: api-gateway
+    patch: |-
+      - op: test
+        path: /spec/template/spec/initContainers/0/name
+        value: wait-for-config-server
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command/2
+        value: until timeout 10 wget -q -O /dev/null http://config-server:8888/actuator/health; do sleep 5; done
+      - op: test
+        path: /spec/template/spec/initContainers/1/name
+        value: wait-for-discovery-server
+      - op: replace
+        path: /spec/template/spec/initContainers/1/command/2
+        value: until timeout 10 wget -q -O /dev/null http://discovery-server:8761/actuator/health; do sleep 5; done
+  # API Gateway (dev, three-node plan): run on ip-10-0-2-215, which has the most free memory. The
+  # kubernetes.io/hostname label holds the full node name. Revisit if that node is replaced.
+  - target:
+      kind: Deployment
+      name: api-gateway
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: api-gateway
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value:
+          kubernetes.io/hostname: ip-10-0-2-215.eu-central-1.compute.internal

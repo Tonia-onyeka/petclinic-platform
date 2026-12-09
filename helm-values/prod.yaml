@@ -1,0 +1,89 @@
+# Prod environment values for helm/petclinic-service (PETPLAT-109).
+# ArgoCD merges, in this order (later wins): chart values.yaml < helm-values/{service}.yaml < this file.
+# Top-level keys here apply to all 8 services. Per-service settings go under serviceOverrides, keyed by the
+# service name (fullnameOverride); they are deep-merged over that service's values, so the service files'
+# image tag, secrets, environment variables and init containers are kept.
+#
+# This file sets no image.tag (CI writes it in helm-values/{service}.yaml), no namespace (the ArgoCD
+# Application destination sets petclinic-prod) and no resources (prod uses the same requests and limits as
+# dev / the service files). No secrets belong here.
+#
+# HPA needs Metrics Server on the cluster (PETPLAT-72). Until it is installed the HPAs cannot scale.
+
+image:
+  # Each service's image is {registry}/{image.name}:{image.tag}.
+  registry: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod
+
+# Default for every service; discovery-server, genai-service and admin-server override it below.
+# Services with an HPA ignore replicaCount: the HPA minReplicas sets the floor.
+replicaCount: 2
+
+serviceOverrides:
+  config-server:
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+
+  discovery-server:
+    replicaCount: 1
+
+  api-gateway:
+    autoscaling:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 6
+      targetCPUUtilizationPercentage: 70
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+
+  # Placeholder: replace REPLACE_WITH_PROD_RDS_ENDPOINT with the prod RDS endpoint host (no port) before
+  # deploying. Only the three database services use it; their credentials come from the Secret
+  # rds-credentials (see their service files).
+  customers-service:
+    config:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://REPLACE_WITH_PROD_RDS_ENDPOINT:3306/petclinic"
+    autoscaling:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 4
+      targetCPUUtilizationPercentage: 70
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+
+  visits-service:
+    config:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://REPLACE_WITH_PROD_RDS_ENDPOINT:3306/petclinic"
+    autoscaling:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 4
+      targetCPUUtilizationPercentage: 70
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+
+  vets-service:
+    config:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://REPLACE_WITH_PROD_RDS_ENDPOINT:3306/petclinic"
+    autoscaling:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 4
+      targetCPUUtilizationPercentage: 70
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+
+  # One replica, scaling between 1 and 3 on CPU. No PDB: a single pod would block node drains.
+  genai-service:
+    replicaCount: 1
+    autoscaling:
+      enabled: true
+      minReplicas: 1
+      maxReplicas: 3
+      targetCPUUtilizationPercentage: 70
+
+  admin-server:
+    replicaCount: 1

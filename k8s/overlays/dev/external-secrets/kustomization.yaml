@@ -1,0 +1,48 @@
+# Dev settings for External Secrets (PETPLAT-34, PETPLAT-35, PETPLAT-36). ADR-0017.
+# Prerequisites: ESO installed (scripts/install-eso.sh), namespace petclinic-dev (PETPLAT-38),
+# and the Terraform secrets and eso modules applied. Apply to the petclinic-dev cluster only:
+#   kubectl --context <petclinic-dev context> apply -k k8s/overlays/dev/external-secrets
+# Render locally without a cluster:
+#   kubectl kustomize k8s/overlays/dev/external-secrets
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base/external-secrets
+patches:
+  - target:
+      kind: ServiceAccount
+      name: external-secrets-sa
+    patch: |-
+      - op: replace
+        path: /metadata/annotations/eks.amazonaws.com~1role-arn
+        value: arn:aws:iam::008093101263:role/petclinic-dev-eso-role
+  - target:
+      kind: ClusterSecretStore
+      name: aws-secrets-manager
+    patch: |-
+      - op: replace
+        path: /spec/conditions/0/namespaces/0
+        value: petclinic-dev
+  - target:
+      kind: ExternalSecret
+      name: rds-credentials
+    patch: |-
+      - op: replace
+        path: /metadata/namespace
+        value: petclinic-dev
+      - op: replace
+        path: /spec/data/0/remoteRef/key
+        value: petclinic/dev/rds-credentials
+      - op: replace
+        path: /spec/data/1/remoteRef/key
+        value: petclinic/dev/rds-credentials
+  # RDS only for now: there is no OpenAI API key yet, so this ExternalSecret is left out of Dev.
+  # To restore it, set enable_app_secrets and openai_api_key_version in Terraform, then replace
+  # this patch with replacements of /metadata/namespace and /spec/data/0/remoteRef/key.
+  - patch: |-
+      apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      metadata:
+        name: openai-api-key
+        namespace: petclinic-ENV
+      $patch: delete

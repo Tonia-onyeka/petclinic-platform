@@ -1,0 +1,167 @@
+# Defaults for the generic petclinic-service chart (PETPLAT-107).
+# Spec: docs/technical-spec.md#helm-charts
+#
+# Merge order (later wins): this file < helm-values/{service}.yaml < helm-values/{env}.yaml
+# No secret values belong here or in any values file: secrets are referenced by name (secrets).
+
+# --- Identity ---------------------------------------------------------------------------
+# Set fullnameOverride per service (for example "customers-service"). It becomes the name of
+# every resource and of the Service DNS name, so it must not depend on the release name.
+nameOverride: ""
+fullnameOverride: ""
+# app.kubernetes.io/component: server | service | gateway | admin
+component: service
+# Set false to render nothing (for example genai-service in dev).
+enabled: true
+
+# --- Workload ---------------------------------------------------------------------------
+# Default only. Environment replica counts are set per service through serviceOverrides, not here,
+# because an environment file is applied after the service file and would win over it.
+replicaCount: 1
+
+image:
+  # Registry host plus the per-environment repository prefix, set in helm-values/{env}.yaml:
+  #   image: {registry}/{name}:{tag}
+  #   registry e.g. {account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}
+  registry: ""
+  # ECR image name only (for example customers-service). Set per service in helm-values/{service}.yaml.
+  name: ""
+  # Commit SHA, written by CI. Intentionally empty: templates must fail when it is not set,
+  # and "latest" is never used.
+  tag: ""
+  pullPolicy: Always
+
+imagePullSecrets: []
+
+# Container port, exposed under the port name "http". Set per service.
+containerPort: 8080
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# --- Application configuration ----------------------------------------------------------
+# SPRING_PROFILES_ACTIVE. "docker" for most services, "docker,mysql" for database services.
+springProfiles: docker
+
+# Non-secret settings. Rendered into a ConfigMap named after the service, and passed to the
+# container as environment variables. Example keys: CONFIG_SERVER_URL, SPRING_DATASOURCE_URL.
+config:
+  # Only health is exposed over HTTP by default.
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health"
+
+# Extra plain environment variables: list of {name, value}.
+env: []
+
+# Environment variables read from an existing Secret (created by External Secrets Operator, not
+# by this chart). List of {name, secretName, key}. No secret values are ever stored here.
+secrets: []
+
+# --- Startup ordering -------------------------------------------------------------------
+# Complete Kubernetes container specs (name, image, command, securityContext, resources, ...),
+# copied from the service's manifest. The chart does not build or default them. A list is replaced
+# as a whole when overridden, never merged item by item.
+initContainers: []
+
+# --- Probes (Spring Boot Actuator) ------------------------------------------------------
+# The startup probe runs first and holds off readiness and liveness until the application is up.
+probes:
+  startup:
+    path: /actuator/health
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 30
+  readiness:
+    path: /actuator/health/readiness
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  liveness:
+    path: /actuator/health/liveness
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# --- Resources --------------------------------------------------------------------------
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# --- Scaling and availability -----------------------------------------------------------
+# When enabled, the Deployment omits replicaCount so the HPA owns the replica count.
+autoscaling:
+  enabled: false
+  # Whole numbers; minReplicas >= 1 and maxReplicas >= minReplicas, otherwise the render fails.
+  minReplicas: 1
+  maxReplicas: 4
+  # CPU utilization target, relative to the CPU request. Set to null in a serviceOverrides entry
+  # to scale on memory or custom metrics only. When set it must be a whole number >= 1.
+  targetCPUUtilizationPercentage: 70
+  # Optional settings, not set by default:
+  #
+  # targetMemoryUtilizationPercentage: 80
+  #   Adds a memory Utilization metric next to the CPU one. Whole number >= 1.
+  #
+  # metrics: []
+  #   Extra autoscaling/v2 metric specs. They are APPENDED to the CPU and memory metrics above,
+  #   not a replacement. To use only custom metrics, set targetCPUUtilizationPercentage to null.
+  #   Do not repeat a cpu or memory resource metric here when its target is already set.
+  #
+  # behavior: {}
+  #   autoscaling/v2 scaleUp / scaleDown behavior, rendered as given.
+  #
+  # At least one metric (CPU target, memory target or metrics) is required when enabled is true.
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+# Deployment update strategy. Empty keeps the Kubernetes default (RollingUpdate).
+strategy: {}
+
+# --- Security ---------------------------------------------------------------------------
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+# readOnlyRootFilesystem stays false: Spring Boot needs /tmp.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  readOnlyRootFilesystem: false
+
+serviceAccount:
+  create: true
+  # Name of an existing ServiceAccount. Used only when create is false. When create is true the
+  # ServiceAccount is named after the service (fullname) and this value is ignored. If both
+  # create is false and name is empty, the pod uses the namespace's default ServiceAccount.
+  name: ""
+  # Add an IRSA role ARN here if a service ever needs AWS API access.
+  annotations: {}
+  # No service uses the Kubernetes API.
+  automountServiceAccountToken: false
+
+# --- Per-service overrides --------------------------------------------------------------
+# Used by helm-values/{env}.yaml. Keyed by service name (fullnameOverride). At render time the entry
+# for this service is deep-merged over the values above (include "petclinic-service.values"), so only
+# the keys listed change and every other setting of the service is kept. Lists, such as initContainers,
+# are replaced whole. Entries for other services are ignored.
+#   serviceOverrides:
+#     genai-service:
+#       replicaCount: 1
+#       autoscaling: {enabled: true, minReplicas: 1, maxReplicas: 3}
+serviceOverrides: {}
+
+# --- Scheduling and metadata ------------------------------------------------------------
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}

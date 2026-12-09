@@ -1,0 +1,48 @@
+# Prod settings for External Secrets (PETPLAT-34, PETPLAT-35, PETPLAT-36). ADR-0017.
+# Prerequisites: ESO installed (scripts/install-eso.sh), namespace petclinic-prod (PETPLAT-38),
+# and the Terraform secrets and eso modules applied. Apply to the petclinic-prod cluster only:
+#   kubectl --context <petclinic-prod context> apply -k k8s/overlays/prod/external-secrets
+# Render locally without a cluster:
+#   kubectl kustomize k8s/overlays/prod/external-secrets
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base/external-secrets
+patches:
+  - target:
+      kind: ServiceAccount
+      name: external-secrets-sa
+    patch: |-
+      - op: replace
+        path: /metadata/annotations/eks.amazonaws.com~1role-arn
+        value: arn:aws:iam::414348678916:role/petclinic-prod-eso-role
+  - target:
+      kind: ClusterSecretStore
+      name: aws-secrets-manager
+    patch: |-
+      - op: replace
+        path: /spec/conditions/0/namespaces/0
+        value: petclinic-prod
+  - target:
+      kind: ExternalSecret
+      name: rds-credentials
+    patch: |-
+      - op: replace
+        path: /metadata/namespace
+        value: petclinic-prod
+      - op: replace
+        path: /spec/data/0/remoteRef/key
+        value: petclinic/prod/rds-credentials
+      - op: replace
+        path: /spec/data/1/remoteRef/key
+        value: petclinic/prod/rds-credentials
+  - target:
+      kind: ExternalSecret
+      name: openai-api-key
+    patch: |-
+      - op: replace
+        path: /metadata/namespace
+        value: petclinic-prod
+      - op: replace
+        path: /spec/data/0/remoteRef/key
+        value: petclinic/prod/openai-api-key

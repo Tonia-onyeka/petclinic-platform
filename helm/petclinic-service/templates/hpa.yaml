@@ -1,0 +1,76 @@
+{{- /*
+Validates that .value is a whole number >= 1 and prints it. .name is only used in error messages.
+Values arrive from fromYaml, so numbers are float64; strings, booleans and lists are rejected.
+*/ -}}
+{{- define "petclinic-service.hpa.positiveInt" -}}
+{{- if not (or (kindIs "float64" .value) (kindIs "int64" .value) (kindIs "int" .value)) -}}
+{{- fail (printf "%s must be a positive integer (got %q of type %s)" .name (toString .value) (kindOf .value)) -}}
+{{- end -}}
+{{- $f := float64 .value -}}
+{{- if ne (floor $f) $f -}}
+{{- fail (printf "%s must be a whole number (got %v)" .name .value) -}}
+{{- end -}}
+{{- if lt $f 1.0 -}}
+{{- fail (printf "%s must be at least 1 (got %v)" .name .value) -}}
+{{- end -}}
+{{- int $f -}}
+{{- end -}}
+{{- $v := include "petclinic-service.values" . | fromYaml }}
+{{- $a := default dict $v.autoscaling }}
+{{- if and $v.enabled $a.enabled }}
+{{- $min := include "petclinic-service.hpa.positiveInt" (dict "name" "autoscaling.minReplicas" "value" (required "autoscaling.minReplicas is required when autoscaling is enabled" (index $a "minReplicas"))) | int }}
+{{- $max := include "petclinic-service.hpa.positiveInt" (dict "name" "autoscaling.maxReplicas" "value" (required "autoscaling.maxReplicas is required when autoscaling is enabled" (index $a "maxReplicas"))) | int }}
+{{- if gt $min $max }}
+{{- fail (printf "autoscaling.maxReplicas (%d) must be at least autoscaling.minReplicas (%d)" $max $min) }}
+{{- end }}
+{{- /* Utilization targets are optional, but when set (not null) they must be whole numbers >= 1. */ -}}
+{{- $cpu := index $a "targetCPUUtilizationPercentage" }}
+{{- $mem := index $a "targetMemoryUtilizationPercentage" }}
+{{- if not (kindIs "invalid" $cpu) }}
+{{- $cpu = include "petclinic-service.hpa.positiveInt" (dict "name" "autoscaling.targetCPUUtilizationPercentage" "value" $cpu) | int }}
+{{- end }}
+{{- if not (kindIs "invalid" $mem) }}
+{{- $mem = include "petclinic-service.hpa.positiveInt" (dict "name" "autoscaling.targetMemoryUtilizationPercentage" "value" $mem) | int }}
+{{- end }}
+{{- if not (or $cpu $mem $a.metrics) }}
+{{- fail "autoscaling.enabled is true but no metric is configured: set autoscaling.targetCPUUtilizationPercentage, autoscaling.targetMemoryUtilizationPercentage or autoscaling.metrics" }}
+{{- end }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "petclinic-service.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "petclinic-service.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "petclinic-service.fullname" . }}
+  minReplicas: {{ $min }}
+  maxReplicas: {{ $max }}
+  metrics:
+    {{- if $cpu }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $cpu }}
+    {{- end }}
+    {{- if $mem }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ $mem }}
+    {{- end }}
+    {{- with $a.metrics }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $a.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

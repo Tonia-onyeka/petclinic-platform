@@ -1,0 +1,113 @@
+{{- $v := include "petclinic-service.values" . | fromYaml }}
+{{- if $v.enabled }}
+{{- $name := include "petclinic-service.fullname" . }}
+{{- $sa := default dict $v.serviceAccount }}
+{{- $autoscaling := default dict $v.autoscaling }}
+{{- $image := default dict $v.image }}
+{{- $tag := required "image.tag is required (commit SHA, set by CI)" $image.tag }}
+{{- $imageName := required "image.name is required (set in helm-values/{service}.yaml)" $image.name }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "petclinic-service.labels" . | nindent 4 }}
+spec:
+  {{- if not $autoscaling.enabled }}
+  replicas: {{ $v.replicaCount }}
+  {{- end }}
+  {{- with $v.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "petclinic-service.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "petclinic-service.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with $v.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- if $sa.create }}
+      serviceAccountName: {{ $name }}
+      {{- else if $sa.name }}
+      serviceAccountName: {{ $sa.name }}
+      {{- end }}
+      automountServiceAccountToken: {{ $sa.automountServiceAccountToken | default false }}
+      {{- with $v.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.initContainers }}
+      initContainers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ if $image.registry }}{{ $image.registry }}/{{ end }}{{ $imageName }}:{{ $tag }}
+          imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
+          {{- with $v.containerSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $v.containerPort }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}
+          {{- if or $v.env $v.secrets }}
+          env:
+            {{- with $v.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- range $i, $s := $v.secrets }}
+            - name: {{ required (printf "secrets[%d].name is required" $i) $s.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required (printf "secrets[%d].secretName is required (env var %v)" $i $s.name) $s.secretName }}
+                  key: {{ required (printf "secrets[%d].key is required (env var %v)" $i $s.name) $s.key }}
+            {{- end }}
+          {{- end }}
+          {{- range $probe := list "startup" "readiness" "liveness" }}
+          {{- with get (default dict $v.probes) $probe }}
+          {{ $probe }}Probe:
+            httpGet:
+              path: {{ .path }}
+              port: http
+            {{- with .initialDelaySeconds }}
+            initialDelaySeconds: {{ . }}
+            {{- end }}
+            periodSeconds: {{ .periodSeconds }}
+            timeoutSeconds: {{ .timeoutSeconds }}
+            failureThreshold: {{ .failureThreshold }}
+          {{- end }}
+          {{- end }}
+          {{- with $v.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

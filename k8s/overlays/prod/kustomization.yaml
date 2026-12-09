@@ -1,0 +1,64 @@
+# Prod application overlay (PETPLAT-46, PETPLAT-47). Settings and Helm mapping: docs/kubernetes-overlays.md
+# Render without a cluster:  kubectl kustomize k8s/overlays/prod
+# Not ready to apply: the image tags and the RDS endpoint below are placeholders
+# (docs/dev-deployment-readiness.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: petclinic-prod
+resources:
+  - ../../base
+  - hpa.yaml
+replicas:
+  - name: config-server
+    count: 2
+  - name: discovery-server
+    count: 2
+  - name: customers-service
+    count: 2
+  - name: visits-service
+    count: 2
+  - name: vets-service
+    count: 2
+  - name: genai-service
+    count: 1
+  - name: api-gateway
+    count: 2
+  - name: admin-server
+    count: 1
+# One entry per service. Replace "<TAG>" with the application commit SHA or release tag pushed by
+# PETPLAT-85. Never use "latest". While it says "<TAG>", pods cannot pull an image.
+images:
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/config-server:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/config-server
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/discovery-server:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/discovery-server
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/customers-service:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/customers-service
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/visits-service:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/visits-service
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/vets-service:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/vets-service
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/genai-service:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/genai-service
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/api-gateway:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/api-gateway
+    newTag: "<TAG>"
+  - name: "{account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/admin-server:<TAG>"
+    newName: 414348678916.dkr.ecr.eu-central-1.amazonaws.com/petclinic-prod/admin-server
+    newTag: "<TAG>"
+patches:
+  # RDS endpoint, once for all three database services. Get it with
+  # "terraform -chdir=terraform/environments/prod output -raw rds_endpoint".
+  - target:
+      kind: ConfigMap
+      name: (customers|visits|vets)-service
+    patch: |-
+      - op: replace
+        path: /data/SPRING_DATASOURCE_URL
+        value: jdbc:mysql://RDS_ENDPOINT_PROD:3306/petclinic

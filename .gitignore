@@ -4,6 +4,7 @@
 *.tfstate.backup
 *.tfplan
 plan.out
+plan-*.out
 crash.log
 override.tf
 override.tf.json
@@ -14,6 +15,8 @@ override.tf.json
 # Sensitive files — NEVER commit
 *.tfvars
 !*.tfvars.example
+*.tfvars.bak*
+*.bak-*
 .env
 .env.*
 *.pem
@@ -59,3 +62,13 @@ package-lock.json
 *.bak
 *.log
 tmp/
+
+
+# Additional Terraform generated and backup files
+*.tfstate.*
+*.out
+$plan
+
+# Local Claude Code settings
+.claude/settings.local.json
+terraform/environments/dev/.claude/

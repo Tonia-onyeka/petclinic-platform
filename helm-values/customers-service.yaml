@@ -1,0 +1,62 @@
+# customers-service: service-specific values for helm/petclinic-service (PETPLAT-108).
+# Merged with helm-values/{env}.yaml, which supplies image.registry and the environment settings (PETPLAT-109).
+# No secrets belong in this file: credentials come from the Secret rds-credentials (External Secrets Operator).
+#
+# SPRING_DATASOURCE_URL is NOT set here. It contains the RDS endpoint, which differs per environment,
+# so PETPLAT-109 sets it in helm-values/{env}.yaml under serviceOverrides.customers-service.config.
+fullnameOverride: customers-service
+component: service
+
+image:
+  name: customers-service
+  # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
+  tag: e8b747a
+
+containerPort: 8081
+service:
+  port: 8081
+
+springProfiles: docker,mysql
+
+config:
+  CONFIG_SERVER_URL: "http://config-server:8888"
+
+secrets:
+  - name: SPRING_DATASOURCE_USERNAME
+    secretName: rds-credentials
+    key: username
+  - name: SPRING_DATASOURCE_PASSWORD
+    secretName: rds-credentials
+    key: password
+
+initContainers:
+  - name: wait-for-config-server
+    image: busybox:1.36
+    command: ['sh', '-c', 'until wget -qO- http://config-server:8888/actuator/health; do sleep 5; done']
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      readOnlyRootFilesystem: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  - name: wait-for-discovery-server
+    image: busybox:1.36
+    command: ['sh', '-c', 'until wget -qO- http://discovery-server:8761/actuator/health; do sleep 5; done']
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      readOnlyRootFilesystem: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi

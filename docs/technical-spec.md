@@ -272,11 +272,28 @@ Created from EKS cluster identity issuer URL (`aws_iam_openid_connect_provider`,
 | `vpc-cni` | Pod networking | No |
 | `aws-ebs-csi-driver` | EBS PersistentVolumes (Prometheus, Grafana) | Yes (`AmazonEBSCSIDriverPolicy`) |
 
-Add-on versions pinned (not `latest`); pinned versions are specific to the cluster Kubernetes version and are looked up with the read-only `aws eks describe-addon-versions --kubernetes-version 1.36` call (PETPLAT-84). Resolve conflicts strategy: `OVERWRITE` for initial setup (`resolve_conflicts_on_create` and `resolve_conflicts_on_update`).
+Add-on versions are pinned (not `latest`) in the `addon_versions` input; pinned versions are specific to the cluster Kubernetes version. Resolve conflicts strategy: `OVERWRITE` for initial setup (`resolve_conflicts_on_create`). The module also uses `OVERWRITE` for `resolve_conflicts_on_update`, so a later version change overwrites hand-made changes to an add-on; whether updates should use another strategy after the initial setup is an open decision.
 
-The cluster is created with `bootstrap_self_managed_addons = true`, so EKS installs the default `vpc-cni`, `kube-proxy` and `coredns` add-ons itself. The `aws_eks_addon` resources (PETPLAT-84) adopt them with `OVERWRITE`. This setting is fixed at cluster creation; do not change it on an existing cluster. The `coredns` add-on stays degraded until nodes exist, so the add-on resources depend on the node group.
+| Add-on | Pinned version for Kubernetes 1.36 | Source |
+|--------|------------------------------------|--------|
+| `vpc-cni` | `v1.23.2-eksbuild.12` | AWS documentation, "Amazon VPC CNI versions" table (checked 2026-11-23) |
+| `kube-proxy` | `v1.36.0-eksbuild.65` | AWS documentation, "kube-proxy versions" table (checked 2026-11-23) |
+| `coredns` | `v1.14.7-eksbuild.35` | AWS documentation, "CoreDNS versions" table (checked 2026-11-23) |
+| `aws-ebs-csi-driver` | **Not pinned: required input, no default** | AWS does not publish this version per Kubernetes version in its documentation. Look it up with `aws eks describe-addon-versions --addon-name aws-ebs-csi-driver --kubernetes-version 1.36` |
 
-The EBS CSI role is `petclinic-{env}-ebs-csi-role` and is created in the EKS module (PETPLAT-84). With `node_imds_hop_limit = 1`, verify that the EBS CSI node plugin works (EKS 1.34 and later expect the node plugin to reach the instance metadata service) during dev testing. Raise the hop limit to 2 only if that verification fails.
+The three defaults come from the "latest version" tables in the AWS documentation. They have **not** been confirmed with the `DescribeAddonVersions` API: the `petclinic-bootstrap` profile is denied `eks:DescribeAddonVersions`. An invalid version fails at apply time (the add-on call is rejected). A valid but unintended version (for example an older build) would install without error, so review the plan before applying.
+
+The `kube-proxy` pin must start with `v<cluster_version>.` (checked by a precondition on the add-on). Consequently a Kubernetes version upgrade changes `cluster_version` and `addon_versions.kube_proxy` **together in one plan**: a plan that changes only one of them is refused. Terraform orders the add-on after the cluster upgrade because the add-on depends on the cluster. Upgrade procedure: [`docs/runbook.md`](runbook.md).
+
+The cluster is created with `bootstrap_self_managed_addons = true`, so EKS installs the default `vpc-cni`, `kube-proxy` and `coredns` add-ons itself. The `aws_eks_addon` resources (PETPLAT-84) adopt them with `OVERWRITE`. This setting is fixed at cluster creation; do not change it on an existing cluster.
+
+Creation order: `vpc-cni` and `kube-proxy` first (nodes need them to become Ready), then the managed node group, then `coredns` and `aws-ebs-csi-driver` (they run pods and stay degraded until nodes exist). `vpc-cni` uses the node role's `AmazonEKS_CNI_Policy` (no IRSA, as in the table above). The order is expressed with `depends_on` and cannot be seen by `terraform test`; check it with `terraform -chdir=terraform/modules/eks graph` (each `A -> B` edge means A depends on B) and confirm during the dev deployment.
+
+Creation waits for each add-on to become `ACTIVE`. In AWS provider 5.100.0 a `DEGRADED` add-on is treated as still pending, not as a failure, and the create and update timeouts default to 20 minutes (provider source, `internal/service/eks/addon.go`, tag v5.100.0). An add-on that stays degraded, for example because its pods cannot be scheduled for lack of capacity, ends in a timeout error.
+
+The EBS CSI role is `petclinic-{env}-ebs-csi-role`, created in the EKS module (PETPLAT-84). Its trust policy allows only `sts:AssumeRoleWithWebIdentity` from the cluster's OIDC provider for the service account `system:serviceaccount:kube-system:ebs-csi-controller-sa` and audience `sts.amazonaws.com` (the IRSA template below). It has `AmazonEBSCSIDriverPolicy` attached, as the spec and PETPLAT-84 require. AWS also offers `AmazonEBSCSIDriverPolicyV2` (tag-based scoping) and `AmazonEBSCSIDriverEKSClusterScopedPolicy`; changing policy is an open decision, not part of PETPLAT-84.
+
+IMDS hop limit: AWS documents that the EBS CSI node plugin must be able to reach the instance metadata service for the node-allocatable feature (enabled by default on EKS 1.34 and later, EBS CSI driver 1.46.0 and later; source: [AWS Storage Blog](https://aws.amazon.com/blogs/storage/improve-kubernetes-pod-scheduling-accuracy-using-amazon-ebs/)). Whether the node DaemonSet runs with host networking, which would make the hop limit irrelevant, was not verified. The default `node_imds_hop_limit = 1` is kept: there is no evidence that it breaks the driver. Verify it in dev (commands in ADR-0014) and raise the hop limit to 2 only if that verification fails; that change replaces every node, one at a time.
 
 ### Node Security Group Requirement
 
@@ -301,11 +318,11 @@ Decisions are recorded in [ADR-0014](#adr-index).
 | Public access CIDRs | Variable `public_access_cidrs`: no default; an empty list and `0.0.0.0/0` are rejected. Set per environment in the git-ignored `terraform.tfvars` to the operator CIDR. **Unresolved:** the operator CIDR is not yet known; it is set at deployment preparation |
 | Authentication mode | `API_AND_CONFIG_MAP` |
 | Cluster creator admin | `bootstrap_cluster_creator_admin_permissions = false`. Administrators are explicit `aws_eks_access_entry` plus `aws_eks_access_policy_association` resources |
-| Administrator entries | Variable `access_entries` (map of `principal_arn` and policy; default policy `arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy`, cluster scope). At least one entry is required, so a cluster cannot be created without an administrator |
+| Administrator entries | Variable `access_entries` (map of `principal_arn` and policy; default policy `arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy`, cluster scope). At least one entry must use `AmazonEKSClusterAdminPolicy` (enforced by variable validation), so a cluster cannot be created without an administrator. Allowed policies: `AmazonEKSClusterAdminPolicy`, `AmazonEKSAdminPolicy`, `AmazonEKSEditPolicy`, `AmazonEKSViewPolicy`. A principal can appear in only one entry |
 | Principal ARN | An IAM role or IAM user ARN, never an assumed-role session ARN. The administrator ARN is supplied through `terraform.tfvars`; it is intentionally not recorded in this document or in code. **Unresolved:** the administrator principal ARN has not yet been confirmed by the project owner |
 | Node role | Managed node groups receive their node access entry from EKS automatically; no explicit entry is needed |
 | Kubeconfig | Module output `kubeconfig_command`: `aws eks update-kubeconfig --name petclinic-{env} --region eu-central-1` |
-| Operations | Adding, removing and recovering access: `docs/runbook.md` (created by PETPLAT-14; does not exist yet) |
+| Operations | Adding, removing and recovering access, and operator CIDR changes: [`docs/runbook.md`](runbook.md) (PETPLAT-14) |
 
 ---
 
@@ -350,7 +367,7 @@ docker push {account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/{servic
 | Context | Tag Format | Example |
 |---------|------------|---------|
 | CI/CD builds | Short commit SHA (7 chars) | `a1b2c3d` |
-| Initial manual push | Semantic version | `v1.0.0` |
+| Initial manual push | Application commit short SHA (7 chars), same as CI | `e8b747a` |
 | Never used | `latest` | — |
 
 ### Lifecycle Policies
@@ -360,9 +377,21 @@ docker push {account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/{servic
   "rules": [
     {
       "rulePriority": 1,
-      "description": "Keep last 10 images",
+      "description": "Expire untagged images after 7 days",
       "selection": {
-        "tagStatus": "any",
+        "tagStatus": "untagged",
+        "countType": "sinceImagePushed",
+        "countUnit": "days",
+        "countNumber": 7
+      },
+      "action": { "type": "expire" }
+    },
+    {
+      "rulePriority": 2,
+      "description": "Keep only the newest 10 tagged images",
+      "selection": {
+        "tagStatus": "tagged",
+        "tagPatternList": ["*"],
         "countType": "imageCountMoreThan",
         "countNumber": 10
       },
@@ -371,6 +400,8 @@ docker push {account}.dkr.ecr.eu-central-1.amazonaws.com/petclinic-{env}/{servic
   ]
 }
 ```
+
+Rule priorities are evaluated lowest first. Rule 1 expires untagged images 7 days after push. Rule 2 applies only to tagged images (`tagPatternList: ["*"]` matches every tag), so untagged images never use up the 10 retained slots. Once more than 10 tagged images exist, the oldest tagged images expire, including long-lived tags in prod; keep prod tags you need to roll back to within the newest 10. The values are the module defaults (`untagged_expiry_days`, `max_image_count`) and are the same in dev and prod.
 
 ### Cost
 
@@ -388,14 +419,14 @@ ECR Private: 500 MB free tier, then $0.10/GB/month. With 8 services at ~200 MB e
 | Instance Class | `db.t4g.micro` | `db.t4g.micro` |
 | Multi-AZ | `false` | `false` (single-AZ, cost optimization for learning) |
 | Allocated Storage | 20 GB | 20 GB |
-| Max Allocated Storage (autoscaling) | 20 GB | 20 GB |
+| Max Allocated Storage (autoscaling) | 20 GB | 100 GB |
 | Storage Type | `gp2` | `gp2` |
 | Storage Encrypted | `true` (AWS default KMS key) | `true` (AWS default KMS key) |
-| Backup Retention | 7 days | 7 days |
-| Skip Final Snapshot | `true` | `true` |
-| Deletion Protection | `false` | `false` |
+| Backup Retention | 7 days | 30 days |
+| Skip Final Snapshot | `true` | `false` |
+| Deletion Protection | `false` | `true` |
 
-> **Cost note:** db.t4g.micro (2 vCPU, 1 GiB) is AWS RDS free tier eligible (750 hrs/month for 12 months, 20 GB gp2 storage). Both dev and prod use identical sizing — this is a cost optimization for a learning project. In production, you would use db.r7g.large or higher with Multi-AZ, gp3 storage, 30-day backups, deletion protection, and a final snapshot. Students should understand these implications.
+> **Cost note:** db.t4g.micro (2 vCPU, 1 GiB) is AWS RDS free tier eligible (750 hrs/month for 12 months, 20 GB gp2 storage). Both dev and prod use identical instance sizing and Single-AZ — this is a cost optimization for a learning project. Prod differs from dev in data protection: 30-day backups, a final snapshot on deletion, deletion protection, and storage autoscaling up to 100 GB (see [ADR-0015](adr/0015-rds-backup-and-storage-deviations.md)). A larger production deployment would also use db.r7g.large or higher, Multi-AZ and gp3 storage. Students should understand these implications.
 | DB Identifier | `petclinic-dev-mysql` | `petclinic-prod-mysql` |
 | Master Username | `petclinic` | `petclinic` |
 | Master Password | Generated via `random_password` | Generated via `random_password` |
@@ -846,6 +877,24 @@ GitHub Actions handles **CI only** (build, test, push images). **ArgoCD handles 
 
 > **No deploy workflows.** ArgoCD watches the Git repo for changes to `helm-values/` and automatically syncs (dev) or waits for manual approval (prod).
 
+### Reusable Components (PETPLAT-53)
+
+Common steps are extracted into two reusable components, one per repository:
+
+| Component | Repository | File | Used by |
+|-----------|------------|------|---------|
+| ECR authentication | Application | `.github/actions/ecr-login/action.yml` | `.github/workflows/build-push.yml` (a step of the build job) |
+| Image tag update | Platform | `.github/workflows/update-tags.yml` | `.github/workflows/update-image-tags.yml` (calls it with `uses: ./.github/workflows/update-tags.yml`) |
+
+- **`ecr-login`** is a **composite action** with inputs `role-to-assume` and `aws-region`. It performs the AWS OIDC role assumption (`aws-actions/configure-aws-credentials`) and the ECR login (`aws-actions/amazon-ecr-login`). The build job still grants `id-token: write` and passes the role ARN from the `AWS_ROLE_ARN` secret.
+- **`update-tags.yml`** is a **reusable workflow** (`workflow_call`) with the string inputs `sha` and `services`. It holds the payload validation, the yq tag update and the Git Data API commit described under [Update Image Tags Steps](#update-image-tags-steps-update-image-tagsyml). The caller `update-image-tags.yml` keeps the `repository_dispatch` trigger and the `concurrency` setting, grants `contents: write`, and passes `github.event.client_payload.sha` and `.services` as inputs.
+
+**Why this differs from the original paths** (`.github/workflows/reusable/ecr-login.yml` and `.github/workflows/reusable/update-tags.yml` in the PETPLAT-53 backlog entry):
+- GitHub supports reusable workflows only directly in `.github/workflows/`. Subdirectories such as `reusable/` are not supported, so `update-tags.yml` sits next to its caller.
+- ECR login cannot be a reusable workflow. A reusable workflow runs as a separate job, so its Docker login would not be available to the build and push steps of the build job. A composite action runs as a step of the same job, so it can be shared.
+
+**Status:** the structure is written and checked statically only (YAML parsing, shell syntax, the tag-update logic compared with the version before the split). It has not run on GitHub, and whether the repository's action allowlist accepts the local composite action and the local reusable workflow is unverified. The backlog entry keeps its original wording.
+
 ### OIDC Federation (No Long-Lived Credentials)
 
 | Parameter | Value |
@@ -860,9 +909,13 @@ GitHub Actions handles **CI only** (build, test, push images). **ArgoCD handles 
 
 | Secret Name | Purpose |
 |-------------|---------|
-| `AWS_REGION` | `eu-central-1` |
-| `AWS_ROLE_ARN` | OIDC role ARN for `aws-actions/configure-aws-credentials` |
+| `AWS_ROLE_ARN` | OIDC role ARN for `aws-actions/configure-aws-credentials` (run through the `ecr-login` composite action) |
 | `AWS_ACCOUNT_ID` | AWS account ID (for ECR registry URL) |
+| `PLATFORM_REPO_TOKEN` | Token the build workflow uses to send the `app-image-built` `repository_dispatch` event to the platform repository |
+
+- **The AWS region is not a secret.** `build-push.yml` sets `AWS_REGION: eu-central-1` as a workflow environment value and passes it to the `ecr-login` action.
+- These three secrets are configured in the **application repository**. Their values have not been independently verified. Do not record them in the repository.
+- The platform repository's tag-update workflows use only the built-in `GITHUB_TOKEN` and need no custom secret.
 
 ### Build Steps (build-push.yml)
 
@@ -871,7 +924,7 @@ GitHub Actions handles **CI only** (build, test, push images). **ArgoCD handles 
 3. Set up Docker Buildx + QEMU (for ARM64 cross-compilation)
 4. Configure AWS credentials (OIDC)
 5. Login to ECR: `aws ecr get-login-password --region eu-central-1`
-6. Maven build: `./mvnw clean install -P buildDocker -Dcontainer.platform="linux/arm64"`
+6. Maven build of the JARs only: `./mvnw clean install` (no `buildDocker` profile), then per service `docker buildx build --platform linux/arm64 --push` as in [Docker Build](#docker-build)
 7. Trivy scan: fail on CRITICAL CVEs
 8. Tag images with commit SHA (short, 7 chars): `${GITHUB_SHA::7}`
 9. Push all 8 images to ECR
@@ -902,6 +955,8 @@ git add helm-values/
 git commit -m "ci: update image tags to ${SHA} (${SERVICES})"
 git push
 ```
+
+> **Implementation status:** The snippet above illustrates the mechanism. The implemented workflow differs (`strenv(TAG)` instead of shell interpolation, payload validation, post-edit checks, a commit through the GitHub Git Data API) and its end-to-end behaviour is unverified. See [Image Tag Update Mechanism (PETPLAT-87)](./dev-deployment-readiness.md#image-tag-update-mechanism-petplat-87).
 
 ---
 
@@ -1125,10 +1180,21 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 
 ### Build Command
 
+Images are built in two steps: Maven builds the JARs, then Docker Buildx builds and pushes the `linux/arm64` image for each service. The Maven `buildDocker` profile is **not** used for ECR images: it builds locally with the `springcommunity/` prefix and cannot push to ECR.
+
 ```bash
-# Build all 8 Docker images for ARM64 (required for t4g Graviton nodes)
-./mvnw clean install -P buildDocker -Dcontainer.platform="linux/arm64"
+# Manual build and push (PETPLAT-85), run from the platform repo; see docs/runbook.md for the full procedure
+(cd ../spring-petclinic-microservices && ./mvnw clean install)
+scripts/ecr-login.sh
+scripts/build-push.sh --app-dir ../spring-petclinic-microservices --tag "$(git -C ../spring-petclinic-microservices rev-parse --short=7 HEAD)" --env dev
 ```
+
+`scripts/build-push.sh` runs `docker buildx build --platform linux/arm64 --push` per service, using the application repo's `docker/Dockerfile` with each module's `target/` directory as the build context.
+
+| Workflow | Used for | Image build |
+|----------|----------|-------------|
+| Manual (`scripts/build-push.sh`) | First-time and ad hoc pushes (PETPLAT-85) | `docker buildx` per service, tag = application commit short SHA |
+| CI (`build-push.yml`, see [CI/CD Pipeline](#cicd-pipeline)) | Subsequent builds, as designed (workflow not implemented yet) | `docker buildx` with QEMU on x86 runners, tag = `${GITHUB_SHA::7}` |
 
 > **Important:** EKS nodes are ARM64 (Graviton). All Docker images MUST be built for `linux/arm64`. The base image `eclipse-temurin:17` supports multi-arch. Local builds on Apple Silicon (M1/M2/M3) produce ARM images natively. CI/CD builds on x86 GitHub Actions runners require `docker buildx` with QEMU emulation (see [CI/CD Pipeline](#cicd-pipeline)).
 
@@ -1210,8 +1276,8 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 | `node_sg_id` | string | Node security group ID (attached through the launch template) | — |
 | `public_access_cidrs` | list(string) | CIDRs allowed to reach the public API endpoint; empty list and `0.0.0.0/0` rejected | — (required) |
 | `log_retention_days` | number | Retention of the control-plane log group | `7` (prod sets `30`) |
-| `access_entries` | map(object) | Explicit EKS access entries: `principal_arn` and optional `policy_arn` (default `AmazonEKSClusterAdminPolicy`); at least one entry required | — (required) |
-| `addon_versions` | object | Pinned versions for `coredns`, `kube-proxy`, `vpc-cni` and `aws-ebs-csi-driver` (resolved in PETPLAT-84) | pinned for 1.36 |
+| `access_entries` | map(object) | Explicit EKS access entries: `principal_arn` and optional `policy_arn` (default `AmazonEKSClusterAdminPolicy`); at least one administrator entry required | — (required) |
+| `addon_versions` | object | Pinned versions: `vpc_cni`, `kube_proxy`, `coredns` (optional) and `aws_ebs_csi_driver` (required). The `kube_proxy` version must start with `v<cluster_version>.` | `vpc_cni`, `kube_proxy`, `coredns`: pinned for 1.36; `aws_ebs_csi_driver`: none |
 | `node_instance_types` | list(string) | Instance types for nodes | `["t4g.small"]` |
 | `node_ami_type` | string | AMI type for nodes; only `AL2023_ARM_64_STANDARD` is accepted | `"AL2023_ARM_64_STANDARD"` |
 | `node_min_size` | number | Min node count | `2` |
@@ -1244,14 +1310,13 @@ Uses `aws_ecr_repository` with lifecycle policies, scan-on-push, and configurabl
 
 | Input Variable | Type | Description | Default |
 |---------------|------|-------------|---------|
-| `project` | string | Project name | `"petclinic"` |
-| `service_names` | list(string) | Service names for repos | — |
-| `tags` | map(string) | Additional tags | `{}` |
-
-| Output | Type | Description |
-|--------|------|-------------|
-| `environment` | string | Environment name | — |
-| `image_tag_mutability` | string | Tag mutability | `"MUTABLE"` |
+| `project` | string | Project name, used in repository names (`{project}-{environment}/{service}`) | `"petclinic"` |
+| `environment` | string | Environment name, `dev` or `prod` (validated) | — |
+| `service_names` | list(string) | Service names; one repository per name (non-empty, no duplicates, valid ECR path segments) | — |
+| `image_tag_mutability` | string | `MUTABLE` or `IMMUTABLE` (validated) | `"MUTABLE"` |
+| `max_image_count` | number | Newest tagged images kept per repository (>= 1) | `10` |
+| `untagged_expiry_days` | number | Days after push when untagged images expire (>= 1) | `7` |
+| `tags` | map(string) | Additional tags; `Project`, `Environment` and `ManagedBy` are always set | `{}` |
 
 | Output | Type | Description |
 |--------|------|-------------|

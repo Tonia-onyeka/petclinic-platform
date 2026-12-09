@@ -1,0 +1,51 @@
+# admin-server (Spring Boot Admin): service-specific values for helm/petclinic-service (PETPLAT-108).
+# Merged with helm-values/{env}.yaml, which supplies image.registry and the environment settings (PETPLAT-109).
+# No secrets belong in this file.
+fullnameOverride: admin-server
+component: admin
+
+image:
+  name: admin-server
+  # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
+  tag: e8b747a
+
+containerPort: 9090
+service:
+  port: 9090
+
+springProfiles: docker
+
+config:
+  CONFIG_SERVER_URL: "http://config-server:8888"
+
+initContainers:
+  - name: wait-for-config-server
+    image: busybox:1.36
+    command: ['sh', '-c', 'until wget -qO- http://config-server:8888/actuator/health; do sleep 5; done']
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      readOnlyRootFilesystem: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  - name: wait-for-discovery-server
+    image: busybox:1.36
+    command: ['sh', '-c', 'until wget -qO- http://discovery-server:8761/actuator/health; do sleep 5; done']
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      readOnlyRootFilesystem: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi

@@ -1,0 +1,30 @@
+# config-server: service-specific values for helm/petclinic-service (PETPLAT-108).
+# Merged with helm-values/{env}.yaml, which supplies image.registry and the environment settings (PETPLAT-109).
+# No secrets belong in this file. Starts first, so it has no init containers.
+fullnameOverride: config-server
+component: server
+
+image:
+  name: config-server
+  # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
+  tag: e8b747a
+
+containerPort: 8888
+service:
+  port: 8888
+
+springProfiles: docker
+
+config:
+  # Read only with the "native" profile, which is not active. Kept as in k8s/base/config-server.
+  GIT_REPO: "https://github.com/spring-petclinic/spring-petclinic-microservices-config"
+  # Takes effect once the image includes Actuator.
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,info,metrics,prometheus"
+
+# The application has no Actuator: /actuator/health is answered by the config endpoint, and the
+# /readiness and /liveness sub-paths return 404. All three probes use /actuator/health.
+probes:
+  readiness:
+    path: /actuator/health
+  liveness:
+    path: /actuator/health

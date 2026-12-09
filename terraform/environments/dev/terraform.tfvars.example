@@ -2,3 +2,46 @@
 environment = "dev"
 aws_region  = "eu-central-1"
 project     = "petclinic"
+
+# --- EKS: required, no defaults (see docs/runbook.md). Replace every <PLACEHOLDER>. ---
+# The placeholders below are rejected by validation until replaced.
+
+# IPv4 CIDRs allowed to reach the public API endpoint, for example your own address as a /32.
+# 0.0.0.0/0 and an empty list are rejected.
+public_access_cidrs = ["<YOUR_IP>/32"]
+
+# IAM role or user ARNs (not assumed-role session ARNs). At least one administrator entry.
+# policy_arn is optional and defaults to AmazonEKSClusterAdminPolicy.
+access_entries = {
+  admin = {
+    principal_arn = "arn:aws:iam::<ACCOUNT_ID>:role/<ADMIN_ROLE_NAME>"
+  }
+}
+
+# aws_ebs_csi_driver is required. vpc_cni, kube_proxy and coredns default to the Kubernetes 1.36
+# versions pinned in the eks module; set them only to override.
+addon_versions = {
+  aws_ebs_csi_driver = "<EBS_CSI_VERSION>"
+}
+
+# cluster_version defaults to "1.36". Change it together with addon_versions.kube_proxy.
+
+# --- DNS and Ingress: all optional (see docs/runbook.md and ADR-0016). ---
+
+# Dev hostname; a Route 53 zone and certificate are created for exactly this name.
+domain_name = "petclinic-dev.tonettech.name.ng"
+
+# Stage 2: set to true only after the NS records for domain_name resolve to the Route 53 zone.
+wait_for_certificate_validation = false
+
+# Stage 3: set to true only after the Ingress has created an active ALB.
+create_alb_record = false
+
+# --- Secrets (ADR-0017). Never write secret values into any tfvars file. ---
+# 0 creates the OpenAI secret without a value. To write the key, export TF_VAR_openai_api_key in
+# the shell only and set the version to 1; keep exporting it while the version is above 0.
+openai_api_key_version = 0
+
+# Optional Config Server Git credentials: 0 creates nothing. Values come from
+# TF_VAR_config_server_git_username and TF_VAR_config_server_git_password.
+config_server_git_version = 0

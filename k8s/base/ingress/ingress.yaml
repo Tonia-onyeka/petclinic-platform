@@ -1,0 +1,48 @@
+# Public entry point of the dev environment (PETPLAT-30). Spec: docs/technical-spec.md#dns-and-ingress
+# Decisions: ADR-0012 (target type and security groups), ADR-0016 (certificate, ALB name).
+#
+# Do not apply before all of these exist (docs/runbook.md):
+#   - the AWS Load Balancer Controller,
+#   - an ISSUED ACM certificate for the host below,
+#   - the namespace petclinic-dev and the Service api-gateway on port 8080 (E-8).
+# Applying creates a billed ALB once the controller can resolve the Service and the certificate.
+#
+# Certificate: there is deliberately no certificate-arn annotation. The controller finds the ACM
+# certificate whose domain matches the rule host, so a replaced certificate needs no edit here.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-gateway
+  namespace: petclinic-dev
+  labels:
+    app.kubernetes.io/name: api-gateway
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: frontend
+  annotations:
+    # Read by Terraform to create the Route 53 alias (terraform/environments/dev/alb-dns.tf).
+    alb.ingress.kubernetes.io/load-balancer-name: petclinic-dev-alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    # Terraform-owned ALB security group, referenced by its Name tag (ADR-0012).
+    alb.ingress.kubernetes.io/security-groups: petclinic-dev-alb-sg
+    alb.ingress.kubernetes.io/manage-backend-security-group-rules: "false"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /actuator/health
+    alb.ingress.kubernetes.io/healthcheck-port: "8080"
+    alb.ingress.kubernetes.io/tags: Project=petclinic,Environment=dev,ManagedBy=aws-load-balancer-controller
+spec:
+  ingressClassName: alb
+  rules:
+    - host: petclinic-dev.tonettech.name.ng
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 8080

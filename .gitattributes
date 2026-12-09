@@ -1,0 +1,7 @@
+# Keep LF on checkout, also with core.autocrlf=true: bash on Linux and WSL rejects CRLF (PETPLAT-29).
+# Scoped to the E-6 script; other files keep their current line-ending behaviour.
+scripts/install-lb-controller.sh text eol=lf
+# E-7 install script (PETPLAT-34), and the files it checks or renders.
+scripts/install-eso.sh text eol=lf
+# Use LF for all text files across Linux, WSL and Windows
+* text=auto eol=lf

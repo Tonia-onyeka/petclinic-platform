@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway
+  namespace: petclinic-ENV
+  labels:
+    app.kubernetes.io/name: api-gateway
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: gateway
+data:
+  CONFIG_SERVER_URL: "http://config-server:8888"
+  # Only health is exposed over HTTP; env, loggers, metrics and prometheus stay closed.
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health"
+  # Required by PETPLAT-43. The application takes its Eureka address from the config
+  # repository (docker profile), which names the same Service.
+  DISCOVERY_SERVER_URL: "http://discovery-server:8761"

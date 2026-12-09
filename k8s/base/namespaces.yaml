@@ -1,0 +1,24 @@
+# Application namespaces (PETPLAT-38). Spec: docs/technical-spec.md#namespaces
+# The only definition of these two namespaces; the ExternalSecrets overlays and the Ingress expect
+# these names. Pod Security Admission labels are added by PETPLAT-101, quotas by PETPLAT-89.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: petclinic-dev
+  labels:
+    app.kubernetes.io/name: petclinic-dev
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: dev
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: petclinic-prod
+  labels:
+    app.kubernetes.io/name: petclinic-prod
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: prod

@@ -1,0 +1,33 @@
+# Dev environment values for helm/petclinic-service (PETPLAT-109).
+# ArgoCD merges, in this order (later wins): chart values.yaml < helm-values/{service}.yaml < this file.
+# Top-level keys here apply to all 8 services. Per-service settings go under serviceOverrides, keyed by the
+# service name (fullnameOverride); they are deep-merged over that service's values, so the service files'
+# image tag, secrets, environment variables and init containers are kept.
+#
+# This file sets no image.tag (CI writes it in helm-values/{service}.yaml), no namespace (the ArgoCD
+# Application destination sets petclinic-dev) and no resources (dev uses the same requests and limits as
+# the service files / chart defaults). No secrets belong here.
+
+image:
+  # Each service's image is {registry}/{image.name}:{image.tag}.
+  registry: 008093101263.dkr.ecr.eu-central-1.amazonaws.com/petclinic-dev
+
+# One replica per service; no HPA, no PDB.
+replicaCount: 1
+autoscaling:
+  enabled: false
+podDisruptionBudget:
+  enabled: false
+
+serviceOverrides:
+  # Dev RDS endpoint host (no port). Only the three database services use it; their credentials come
+  # from the Secret rds-credentials (see their service files).
+  customers-service:
+    config:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://petclinic-dev-mysql.crwck0ke4hkc.eu-central-1.rds.amazonaws.com:3306/petclinic"
+  visits-service:
+    config:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://petclinic-dev-mysql.crwck0ke4hkc.eu-central-1.rds.amazonaws.com:3306/petclinic"
+  vets-service:
+    config:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://petclinic-dev-mysql.crwck0ke4hkc.eu-central-1.rds.amazonaws.com:3306/petclinic"

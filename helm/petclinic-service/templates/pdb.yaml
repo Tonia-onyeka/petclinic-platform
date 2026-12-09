@@ -1,0 +1,47 @@
+{{- $v := include "petclinic-service.values" . | fromYaml }}
+{{- $p := default dict $v.podDisruptionBudget }}
+{{- if and $v.enabled $p.enabled }}
+{{- /* A field counts as configured when it is not null and not an empty string. 0 is a valid value. */ -}}
+{{- $min := index $p "minAvailable" }}
+{{- $max := index $p "maxUnavailable" }}
+{{- $hasMin := not (or (kindIs "invalid" $min) (eq (toString $min) "")) }}
+{{- $hasMax := not (or (kindIs "invalid" $max) (eq (toString $max) "")) }}
+{{- if and $hasMin $hasMax }}
+{{- fail (printf "podDisruptionBudget: set exactly one of minAvailable (%v) or maxUnavailable (%v), not both. The default minAvailable can be disabled with minAvailable: null" $min $max) }}
+{{- end }}
+{{- if not (or $hasMin $hasMax) }}
+{{- fail "podDisruptionBudget.enabled is true but neither minAvailable nor maxUnavailable is set: set exactly one of them" }}
+{{- end }}
+{{- /* Each value is a whole number >= 0 or a percentage string such as "50%". */ -}}
+{{- range $key, $val := dict "minAvailable" $min "maxUnavailable" $max }}
+{{- if not (or (kindIs "invalid" $val) (eq (toString $val) "")) }}
+{{- if kindIs "string" $val }}
+{{- if not (regexMatch "^[0-9]+%$" $val) }}
+{{- fail (printf "podDisruptionBudget.%s must be a whole number or a percentage such as \"50%%\" (got %q)" $key $val) }}
+{{- end }}
+{{- else if or (kindIs "float64" $val) (kindIs "int64" $val) (kindIs "int" $val) }}
+{{- if or (ne (floor (float64 $val)) (float64 $val)) (lt (float64 $val) 0.0) }}
+{{- fail (printf "podDisruptionBudget.%s must be a whole number >= 0 or a percentage (got %v)" $key $val) }}
+{{- end }}
+{{- else }}
+{{- fail (printf "podDisruptionBudget.%s must be a whole number or a percentage string (got type %s)" $key (kindOf $val)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "petclinic-service.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "petclinic-service.labels" . | nindent 4 }}
+spec:
+  {{- if $hasMin }}
+  minAvailable: {{ if kindIs "string" $min }}{{ $min | quote }}{{ else }}{{ int $min }}{{ end }}
+  {{- else }}
+  maxUnavailable: {{ if kindIs "string" $max }}{{ $max | quote }}{{ else }}{{ int $max }}{{ end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "petclinic-service.selectorLabels" . | nindent 6 }}
+{{- end }}

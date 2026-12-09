@@ -1,0 +1,11 @@
+# Generic chart shared by all 8 Petclinic services (PETPLAT-107).
+# Spec: docs/technical-spec.md#helm-charts
+# There is no appVersion: each service is versioned by its image tag, which CI sets per service.
+apiVersion: v2
+name: petclinic-service
+description: Generic chart for the Spring Petclinic microservices. Per-service and per-environment settings come from helm-values/.
+type: application
+version: 0.1.0
+keywords:
+  - petclinic
+  - spring-boot

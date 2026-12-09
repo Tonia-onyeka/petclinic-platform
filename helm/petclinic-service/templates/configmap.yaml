@@ -1,0 +1,17 @@
+{{- $v := include "petclinic-service.values" . | fromYaml }}
+{{- if $v.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "petclinic-service.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "petclinic-service.labels" . | nindent 4 }}
+data:
+  {{- with $v.springProfiles }}
+  SPRING_PROFILES_ACTIVE: {{ . | toString | quote }}
+  {{- end }}
+  {{- range $key, $value := $v.config }}
+  {{ $key }}: {{ $value | toString | quote }}
+  {{- end }}
+{{- end }}

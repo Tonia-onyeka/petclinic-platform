@@ -1,0 +1,50 @@
+# Helm values for the AWS Load Balancer Controller, dev (PETPLAT-29, ADR-0016).
+# Chart: eks/aws-load-balancer-controller. The version is pinned in scripts/install-lb-controller.sh.
+# Install only with that script: it adds vpcId and the IRSA role annotation, which it reads from
+# AWS at install time so that no value here goes stale when the environment is rebuilt.
+
+clusterName: petclinic-dev
+
+# The node IMDS hop limit is 1, so pods cannot discover the region or VPC from instance metadata.
+region: eu-central-1
+
+# One replica: t4g.small nodes allow few pods. Replace the pod in place during upgrades so that no
+# extra pod slot is needed. While it restarts, Ingress changes and pod target registration wait.
+replicaCount: 1
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
+
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+createIngressClassResource: true
+ingressClass: alb
+
+# All petclinic Services are ClusterIP. Do not make this controller intercept new Services.
+enableServiceMutatorWebhook: false
+
+# The IAM policy grants no security group, WAF or Shield writes (ADR-0016). Keep these disabled.
+# Security groups belong to Terraform (ADR-0012): every Ingress must set the security-groups
+# annotation and leave manage-backend-security-group-rules "false".
+enableBackendSecurityGroup: false
+enableShield: false
+enableWaf: false
+enableWafv2: false
+
+# Reuse the webhook TLS secret on upgrade instead of generating a new certificate each time.
+keepTLSSecret: true
+
+additionalLabels:
+  app.kubernetes.io/part-of: petclinic

@@ -1,0 +1,10 @@
+# Environment-neutral base (PETPLAT-34, PETPLAT-35, PETPLAT-36). Do not apply it directly: apply
+# k8s/overlays/{dev,prod}/external-secrets. "ENV" is replaced there; applied as-is it fails,
+# because "petclinic-ENV" is not a valid namespace name.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service-account.yaml
+  - cluster-secret-store.yaml
+  - rds-credentials.yaml
+  - openai-api-key.yaml
