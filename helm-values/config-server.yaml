@@ -6,7 +6,7 @@ component: server
 image:
   name: config-server
   # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
-  tag: ad6ed36
+  tag: e8b747a
 containerPort: 8888
 service:
   port: 8888

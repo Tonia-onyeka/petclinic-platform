@@ -9,7 +9,7 @@ component: service
 image:
   name: vets-service
   # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
-  tag: ad6ed36
+  tag: e8b747a
 containerPort: 8083
 service:
   port: 8083
