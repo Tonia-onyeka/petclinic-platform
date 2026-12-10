@@ -3,21 +3,16 @@
 # No secrets belong in this file.
 fullnameOverride: discovery-server
 component: server
-
 image:
   name: discovery-server
   # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
-  tag: e8b747a
-
+  tag: ad6ed36
 containerPort: 8761
 service:
   port: 8761
-
 springProfiles: docker
-
 config:
   CONFIG_SERVER_URL: "http://config-server:8888"
-
 # Waits for Config Server only; it cannot wait for itself.
 initContainers:
   - name: wait-for-config-server
