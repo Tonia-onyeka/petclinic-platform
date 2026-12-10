@@ -6,21 +6,16 @@
 # so PETPLAT-109 sets it in helm-values/{env}.yaml under serviceOverrides.visits-service.config.
 fullnameOverride: visits-service
 component: service
-
 image:
   name: visits-service
   # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
-  tag: e8b747a
-
+  tag: ad6ed36
 containerPort: 8082
 service:
   port: 8082
-
 springProfiles: docker,mysql
-
 config:
   CONFIG_SERVER_URL: "http://config-server:8888"
-
 secrets:
   - name: SPRING_DATASOURCE_USERNAME
     secretName: rds-credentials
@@ -28,7 +23,6 @@ secrets:
   - name: SPRING_DATASOURCE_PASSWORD
     secretName: rds-credentials
     key: password
-
 # Also waits for customers-service: visits.pet_id references pets.id (foreign key).
 initContainers:
   - name: wait-for-config-server
