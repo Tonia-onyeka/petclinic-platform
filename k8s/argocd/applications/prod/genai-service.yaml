@@ -1,0 +1,26 @@
+# genai-service in prod (PETPLAT-114). Manual sync only: no automated block, so the Application stays OutOfSync until
+# someone runs 'argocd app sync genai-service-prod' or syncs it in the UI. See docs/argocd.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: genai-service-prod
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: genai-service-prod
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: prod
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tonia-onyeka/petclinic-platform.git
+    targetRevision: main
+    path: helm/petclinic-service/
+    helm:
+      valueFiles:
+        - ../../helm-values/genai-service.yaml
+        - ../../helm-values/prod.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: petclinic-prod

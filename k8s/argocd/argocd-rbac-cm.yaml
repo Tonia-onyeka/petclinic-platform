@@ -1,0 +1,42 @@
+# ArgoCD RBAC (PETPLAT-115). Guide: docs/argocd.md
+#
+# Roles:
+#   admin      Built-in role:admin (the local "admin" account): unrestricted. Not redefined here.
+#   developer  Views every Application; may sync Dev Applications only; may not sync Prod.
+#   default    Anyone authenticated without a role is read-only.
+#
+# Application names are {service}-{env} in project "default", so "default/*-dev" is every Dev
+# Application and "default/*-prod" every Prod Application. Matching is glob. The explicit deny wins
+# over any allow (Casbin policy effect: some(allow) and not some(deny)), so Prod sync stays
+# admin-only even if a broader allow is added later.
+#
+# Identity: the "developer" account is declared in argocd-cm.yaml. SSO groups can be mapped to
+# role:developer later with another "g, <group>, role:developer" line (optional, not configured).
+#
+# Apply with server-side apply and its own field manager (never --force-conflicts):
+#   kubectl --context petclinic-dev-008093101263 apply --server-side \
+#     --field-manager=petclinic-argocd-access -f k8s/argocd/argocd-rbac-cm.yaml
+# The install manifest owns this ConfigMap as manager "kubectl"; a separate manager keeps this
+# policy from being removed or overwritten when the install is applied again. Check first with the
+# same flags on "kubectl diff --server-side": it must show only additions.
+# The labels below are required by ArgoCD to load this ConfigMap.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: argocd-rbac-cm
+    app.kubernetes.io/part-of: argocd
+data:
+  policy.default: role:readonly
+  policy.matchMode: glob
+  policy.csv: |
+    # Developer: read-only on everything via policy.default, plus sync on Dev Applications.
+    p, role:developer, applications, get, default/*, allow
+    p, role:developer, applications, sync, default/*-dev, allow
+    # Prod sync is admin-only. Explicit deny.
+    p, role:developer, applications, sync, default/*-prod, deny
+
+    # Bind the local "developer" account to the role.
+    g, developer, role:developer

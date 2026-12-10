@@ -1,0 +1,29 @@
+# config-server in dev (PETPLAT-113). Auto-sync with prune and self-heal: a change to helm-values/ in Git deploys to petclinic-dev.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: config-server-dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: config-server-dev
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: dev
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tonia-onyeka/petclinic-platform.git
+    targetRevision: main
+    path: helm/petclinic-service/
+    helm:
+      valueFiles:
+        - ../../helm-values/config-server.yaml
+        - ../../helm-values/dev.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: petclinic-dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

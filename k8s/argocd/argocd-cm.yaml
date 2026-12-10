@@ -1,0 +1,27 @@
+# ArgoCD "developer" local account (PETPLAT-115). Guide: docs/argocd.md
+#
+# Declares only the account; it does not set a password and does not enable API keys or tokens
+# (capability is "login" only). Until an admin sets a password, the account cannot sign in:
+#   argocd account update-password --account developer
+# That prompts for the new password and stores a hash in argocd-secret; nothing goes in Git.
+#
+# This file holds one key on purpose. Apply it with server-side apply AND its own field manager:
+#   kubectl --context petclinic-dev-008093101263 apply --server-side \
+#     --field-manager=petclinic-argocd-access -f k8s/argocd/argocd-cm.yaml
+# The field manager matters. The install manifest was applied by the default manager "kubectl",
+# which owns every other argocd-cm key. Applying this one-key file as "kubectl" as well would
+# REMOVE those keys (resource.exclusions and the ignoreResourceUpdates entries). With a separate
+# manager, only accounts.developer belongs to this file. Check first with the same flags on
+# "kubectl diff --server-side": it must show only additions.
+# Never use --force-conflicts, and do not replace the ConfigMap. Permissions come from
+# argocd-rbac-cm.yaml. The labels below are required by ArgoCD to load this ConfigMap.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: argocd-cm
+    app.kubernetes.io/part-of: argocd
+data:
+  accounts.developer: login

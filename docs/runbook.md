@@ -1,6 +1,6 @@
 # Petclinic Platform Runbook
 
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-10
 **Purpose:** Day-to-day operating procedures for the Petclinic platform on AWS. This version covers cluster access (PETPLAT-14), EKS add-on upgrades (PETPLAT-84), building and pushing the ARM64 service images to ECR (PETPLAT-21, PETPLAT-85), the database initialization of the shared `petclinic` RDS database (PETPLAT-24), and image rollback procedures (PETPLAT-54, documented but not yet tested); deploy and scaling procedures are added by later stories.
 
 **Related:** [Docker Build (spec)](technical-spec.md#docker-build), [ECR Container Registry (spec)](technical-spec.md#ecr-container-registry), [Cluster Access (spec)](technical-spec.md#cluster-access), [EKS Managed Add-ons (spec)](technical-spec.md#eks-managed-add-ons), [ADR-0014](adr/0014-eks-endpoint-access-and-encryption-posture.md), Terraform module `terraform/modules/eks/`
@@ -368,10 +368,10 @@ done
 
 **DOCUMENTED — NOT YET TESTED.** None of the three procedures below has been run. The commands follow the documentation of the tools; check them in Dev before relying on them in Prod.
 
-**Current state of the environment (as of 2026-12-07):**
-- Dev workloads currently run from the Kustomize overlay (`k8s/overlays/dev`), not from the Helm chart. The `image.tag` values in `helm-values/{service}.yaml` do **not** change what runs today.
-- ArgoCD is not installed or configured yet (PETPLAT-112 to PETPLAT-114). Until it manages a service, only [the emergency procedure](#procedure-emergency-rollback-with-kubectl-rollout-undo) can be used for that service. The GitOps and ArgoCD procedures describe the intended setup.
-- The tag-update pipeline (PETPLAT-49 and PETPLAT-50) has not completed a run yet.
+**Current state of the environment (as of 2026-12-10):**
+- Dev workloads are now managed through Argo CD using the Helm chart (`helm/petclinic-service/` with `helm-values/{service}.yaml` and `helm-values/dev.yaml`), not the Kustomize overlay (`k8s/overlays/dev`). The `image.tag` values in `helm-values/{service}.yaml` therefore determine what Dev runs. Do not apply the Kustomize overlay to Dev: it would conflict with Argo CD.
+- Argo CD v3.6.4 is installed on the Dev cluster and manages the eligible Dev applications (PETPLAT-112 to PETPLAT-114; see [argocd.md](argocd.md)). genai-service is not included while its Secret is missing. Prod is not deployed. Where a procedure below says Argo CD manages the service, that is now true for Dev. [The emergency procedure](#procedure-emergency-rollback-with-kubectl-rollout-undo) remains the fallback.
+- **Historical note:** the tag-update pipeline (PETPLAT-49 and PETPLAT-50) has completed a successful run: GitHub Actions run `48247362564` succeeded on 2026-12-09. It produced commit `88415f8`, which updated only `helm-values/config-server.yaml` with image tag `ad6ed36`. This run validated the CI tag-update workflow only. It did not deploy to Kubernetes and did not test rollback.
 
 **Which procedure:**
 
@@ -379,7 +379,7 @@ done
 |-----------|-----------|
 | A bad image tag was committed to `helm-values/` and ArgoCD manages the service | [Roll back an image tag through Git](#procedure-roll-back-an-image-tag-through-git-gitops) (primary, permanent) |
 | The bad version must be replaced before the Git change can be made, and ArgoCD manages the service | [Roll back with ArgoCD](#procedure-roll-back-with-argocd), then correct Git |
-| ArgoCD is not installed, not working, or the first two do not recover the service | [Emergency rollback with kubectl rollout undo](#procedure-emergency-rollback-with-kubectl-rollout-undo) |
+| ArgoCD is not working for the service, or the first two do not recover it | [Emergency rollback with kubectl rollout undo](#procedure-emergency-rollback-with-kubectl-rollout-undo) |
 
 **Shared values files (read this first).** `helm-values/{service}.yaml` holds `image.tag` and is merged for **both** Dev and Prod. A commit that changes the tag changes the desired state of both environments:
 - Dev auto-syncs, so it moves as soon as ArgoCD sees the commit.
@@ -398,7 +398,7 @@ aws ecr describe-images --repository-name petclinic-{env}/<service> --image-ids 
 
 ### Procedure: Roll back an image tag through Git (GitOps)
 
-**DOCUMENTED — NOT YET TESTED.** Requires ArgoCD to manage the service (not yet installed).
+**DOCUMENTED — NOT YET TESTED.** Requires ArgoCD to manage the service (true for the eligible Dev applications; not for Prod, which is not deployed).
 
 **When:** a deployed image is bad and ArgoCD manages the service. This is the permanent fix, because Git stays the source of truth.
 **Who:** DevOps engineer with push access to the platform repository. For Prod, also the person who approves the ArgoCD sync.
@@ -469,7 +469,7 @@ kubectl --context "$CTX" -n petclinic-{env} get pods -l app.kubernetes.io/name=<
 
 ### Procedure: Roll back with ArgoCD
 
-**DOCUMENTED — NOT YET TESTED.** Requires ArgoCD to manage the service (not yet installed). It has not been run, and ArgoCD rollback has not been tested in this project.
+**DOCUMENTED — NOT YET TESTED.** Requires ArgoCD to manage the service (true for the eligible Dev applications; not for Prod, which is not deployed). It has not been run, and ArgoCD rollback has not been tested in this project.
 
 **When:** the bad version must be replaced quickly and ArgoCD manages the service, most often Prod (manual sync). Always follow it with the Git rollback, because this procedure does not change Git.
 **Who:** an ArgoCD user allowed to run the `rollback` action (RBAC is set up in PETPLAT-115). For Prod, the approver of the change.
@@ -524,9 +524,9 @@ kubectl --context "$CTX" -n petclinic-{env} rollout status deployment -l app.kub
 
 ### Procedure: Emergency rollback with kubectl rollout undo
 
-**DOCUMENTED — NOT YET TESTED.** Emergency fallback only. It is the only procedure that works today, because Dev currently runs from the Kustomize overlay and ArgoCD is not installed.
+**DOCUMENTED — NOT YET TESTED.** Emergency fallback only. Dev is now managed by Argo CD from the Helm chart, so use the GitOps procedure first. Argo CD self-heal may undo this change (see below).
 
-**When:** a bad rollout needs immediate relief and ArgoCD is not installed or not working, or the other procedures cannot act fast enough. Do not use it as the normal rollback.
+**When:** a bad rollout needs immediate relief and ArgoCD is not working, or the other procedures cannot act fast enough. Do not use it as the normal rollback.
 **Who:** a cluster administrator with an access entry. For Prod, get explicit approval first.
 **Time:** about 2-5 minutes (estimate, not measured).
 
@@ -556,18 +556,7 @@ kubectl --context "$CTX" -n petclinic-{env} logs deployment/<deployment> --tail=
 
 **If the rollback fails:**
 - **Pods not Ready or `ImagePullBackOff`:** look at `kubectl describe pod`. The previous image may have expired from ECR; verify it exists (command in [Rollback procedures](#rollback-procedures-petplat-54)).
-- **No previous revision:** there is nothing to undo to. For Dev, the overlay can be re-applied, but **only after you have checked what it would deploy**. Re-applying the overlay deploys whatever image reference it contains, and that may be the bad tag. Do not do this in Prod without approval.
-  1. Inspect the image references the Dev overlay renders (this renders locally and does not contact the cluster):
-     ```bash
-     kubectl kustomize k8s/overlays/dev | grep -E 'image:'
-     ```
-  2. Confirm that the image of the affected service points to the intended **known-good** tag (`<GOOD_SHA>`).
-  3. Confirm that this image exists in ECR, with the `aws ecr describe-images` command in [Rollback procedures](#rollback-procedures-petplat-54).
-  4. Only if both checks pass, re-apply the overlay:
-     ```bash
-     kubectl --context "$CTX" apply -k k8s/overlays/dev
-     ```
-  - **If the overlay contains the bad tag, or the image does not exist, do not re-apply it.** Correct the overlay through the approved change process first, then repeat the checks.
+- **No previous revision:** there is nothing to undo to. Dev is managed by Argo CD from the Helm chart, so do not re-apply the Kustomize overlay (`k8s/overlays/dev`): it is no longer what Dev runs and would conflict with Argo CD. Use the [GitOps procedure](#procedure-roll-back-an-image-tag-through-git-gitops) to set `image.tag` to a known-good `<GOOD_SHA>` that exists in ECR (command in [Rollback procedures](#rollback-procedures-petplat-54)).
 - **Undo was reverted by ArgoCD:** pause auto-sync (see above) and repeat.
 - Do not retry in a loop. Investigate first.
 
@@ -575,7 +564,14 @@ kubectl --context "$CTX" -n petclinic-{env} logs deployment/<deployment> --tail=
 
 The acceptance criterion "Rollback tested: deploy bad image → git revert → ArgoCD syncs → service recovered" is **not met**: nothing here has been tested. The same test is a criterion of PETPLAT-116, so one run can serve both.
 
-**Preconditions:** ArgoCD installed and the Dev Applications configured (PETPLAT-112, PETPLAT-113); the tag-update pipeline completes a successful run (PETPLAT-49, PETPLAT-50); the Dev cluster is healthy. Run in **Dev only**, on one service chosen with the team.
+**Preconditions:**
+- **Satisfied:** the tag-update pipeline has completed a successful run (PETPLAT-49, PETPLAT-50): GitHub Actions run `48247362564` succeeded on 2026-12-09. This validated the CI tag-update workflow only; it did not deploy to Kubernetes or test rollback.
+- **Satisfied:** Argo CD v3.6.4 is installed (PETPLAT-112).
+- **Satisfied:** the Dev Applications are configured (PETPLAT-113); genai-service is excluded while its Secret is missing.
+- **Outstanding:** the Dev cluster is healthy at test time.
+- **Outstanding:** the end-to-end rollback test itself (the steps below) has not been run.
+
+Run in **Dev only**, on one service chosen with the team.
 
 **Steps:**
 1. Record the current healthy tag `<GOOD_SHA>` and confirm the service is Synced and Healthy.
