@@ -19,6 +19,15 @@ autoscaling:
 podDisruptionBudget:
   enabled: false
 
+# Dev only: one replica per service, so replace the pod in place instead of starting a second JVM
+# next to it (the t4g.small nodes have little memory and 11 pod slots each). Costs a short outage per
+# service while it restarts, which is acceptable in Dev. Changing the strategy alone restarts nothing.
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
+
 serviceOverrides:
   # Dev RDS endpoint host (no port). Only the three database services use it; their credentials come
   # from the Secret rds-credentials (see their service files).
