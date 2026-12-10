@@ -6,23 +6,18 @@
 # so PETPLAT-109 sets it in helm-values/{env}.yaml under serviceOverrides.vets-service.config.
 fullnameOverride: vets-service
 component: service
-
 image:
   name: vets-service
   # CI replaces this with the commit SHA (yq -i '.image.tag = ...'). Never "latest".
-  tag: e8b747a
-
+  tag: ad6ed36
 containerPort: 8083
 service:
   port: 8083
-
 # Same as k8s/base/vets-service. Setting SPRING_PROFILES_ACTIVE replaces the application's default
 # "production" profile, so the Caffeine cache (gated on that profile) stays off.
 springProfiles: docker,mysql
-
 config:
   CONFIG_SERVER_URL: "http://config-server:8888"
-
 secrets:
   - name: SPRING_DATASOURCE_USERNAME
     secretName: rds-credentials
@@ -30,7 +25,6 @@ secrets:
   - name: SPRING_DATASOURCE_PASSWORD
     secretName: rds-credentials
     key: password
-
 initContainers:
   - name: wait-for-config-server
     image: busybox:1.36
