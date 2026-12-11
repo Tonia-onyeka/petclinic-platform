@@ -1,3 +1,0 @@
-# Temporary Dev-only image override for PETPLAT-116 GitOps deployment test.
-image:
-  tag: e8b747a

@@ -20,7 +20,6 @@ spec:
       valueFiles:
         - ../../helm-values/admin-server.yaml
         - ../../helm-values/dev.yaml
-        - ../../helm-values/admin-server-dev.yaml
   destination:
     server: https://kubernetes.default.svc
     namespace: petclinic-dev
