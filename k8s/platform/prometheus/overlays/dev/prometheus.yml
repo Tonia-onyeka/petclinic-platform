@@ -1,5 +1,6 @@
-# Dev scrape configuration (PETPLAT-55). Targets and ports: docs/technical-spec.md, "Scrape Targets".
-# customers, visits and vets are scraped on their internal management port (9091, helm-values: management.port).
+# Dev scrape configuration (PETPLAT-55). Targets follow docs/technical-spec.md, "Scrape Targets", except that
+# customers, visits and vets use their internal management port 9091 (helm-values: management.port), not the
+# application ports 8081-8083 listed there.
 # api-gateway stays on 8080 and reports DOWN until it moves to the management port (separate step).
 global:
   scrape_interval: 15s
