@@ -40,6 +40,15 @@ service:
   type: ClusterIP
   port: 8080
 
+# Optional separate Actuator port (management.server.port). Unset (null) keeps Actuator on the application
+# port, as before. A number, for example 9091, makes the chart:
+#   - set MANAGEMENT_SERVER_PORT in the ConfigMap,
+#   - add a container port and a Service port, both named "management",
+#   - point the startup, readiness and liveness probes at that port.
+# The ALB reaches only the application port, so Actuator on the management port is internal.
+management:
+  port: null
+
 # --- Application configuration ----------------------------------------------------------
 # SPRING_PROFILES_ACTIVE. "docker" for most services, "docker,mysql" for database services.
 springProfiles: docker

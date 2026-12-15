@@ -1,17 +1,11 @@
-# Dev scrape configuration (PETPLAT-55). Targets and ports: docs/technical-spec.md, "Scrape Targets".
-# All targets report DOWN until the services serve Prometheus metrics: no service is changed here.
+# Dev scrape configuration (PETPLAT-55). Targets follow docs/technical-spec.md, "Scrape Targets", except that
+# customers, visits and vets use their internal management port 9091 (helm-values: management.port), not the
+# application ports 8081-8083 listed there.
+# api-gateway stays on 8080 and reports DOWN until it moves to the management port (separate step).
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
 scrape_configs:
-  - job_name: config-server
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ['config-server.petclinic-dev:8888']
-  - job_name: discovery-server
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ['discovery-server.petclinic-dev:8761']
   - job_name: api-gateway
     metrics_path: /actuator/prometheus
     static_configs:
@@ -19,20 +13,34 @@ scrape_configs:
   - job_name: customers-service
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ['customers-service.petclinic-dev:8081']
+      - targets: ['customers-service.petclinic-dev:9091']
   - job_name: visits-service
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ['visits-service.petclinic-dev:8082']
+      - targets: ['visits-service.petclinic-dev:9091']
   - job_name: vets-service
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ['vets-service.petclinic-dev:8083']
-  - job_name: genai-service
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ['genai-service.petclinic-dev:8084']
-  - job_name: admin-server
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ['admin-server.petclinic-dev:9090']
+      - targets: ['vets-service.petclinic-dev:9091']
+
+  # Disabled until the services can serve /actuator/prometheus. To restore a job, move it above this comment
+  # and remove the leading "# ". Reasons:
+  #   config-server, discovery-server, admin-server: no micrometer-registry-prometheus (config-server also has
+  #     no Actuator), so they need an application change first.
+  #   genai-service: not deployed (needs the openai-api-key secret).
+  # - job_name: config-server
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets: ['config-server.petclinic-dev:8888']
+  # - job_name: discovery-server
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets: ['discovery-server.petclinic-dev:8761']
+  # - job_name: admin-server
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets: ['admin-server.petclinic-dev:9090']
+  # - job_name: genai-service
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets: ['genai-service.petclinic-dev:8084']

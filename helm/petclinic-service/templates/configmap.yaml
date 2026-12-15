@@ -1,5 +1,6 @@
 {{- $v := include "petclinic-service.values" . | fromYaml }}
 {{- if $v.enabled }}
+{{- $mgmt := default dict $v.management }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -10,6 +11,9 @@ metadata:
 data:
   {{- with $v.springProfiles }}
   SPRING_PROFILES_ACTIVE: {{ . | toString | quote }}
+  {{- end }}
+  {{- with $mgmt.port }}
+  MANAGEMENT_SERVER_PORT: {{ . | toString | quote }}
   {{- end }}
   {{- range $key, $value := $v.config }}
   {{ $key }}: {{ $value | toString | quote }}

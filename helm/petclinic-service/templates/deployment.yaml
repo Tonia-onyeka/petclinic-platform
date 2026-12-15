@@ -3,6 +3,7 @@
 {{- $name := include "petclinic-service.fullname" . }}
 {{- $sa := default dict $v.serviceAccount }}
 {{- $autoscaling := default dict $v.autoscaling }}
+{{- $mgmt := default dict $v.management }}
 {{- $image := default dict $v.image }}
 {{- $tag := required "image.tag is required (commit SHA, set by CI)" $image.tag }}
 {{- $imageName := required "image.name is required (set in helm-values/{service}.yaml)" $image.name }}
@@ -64,6 +65,11 @@ spec:
             - name: http
               containerPort: {{ $v.containerPort }}
               protocol: TCP
+            {{- with $mgmt.port }}
+            - name: management
+              containerPort: {{ . }}
+              protocol: TCP
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ $name }}
@@ -85,7 +91,7 @@ spec:
           {{ $probe }}Probe:
             httpGet:
               path: {{ .path }}
-              port: http
+              port: {{ if $mgmt.port }}management{{ else }}http{{ end }}
             {{- with .initialDelaySeconds }}
             initialDelaySeconds: {{ . }}
             {{- end }}
