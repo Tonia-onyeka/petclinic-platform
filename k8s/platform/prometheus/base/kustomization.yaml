@@ -1,0 +1,8 @@
+# Prometheus (PETPLAT-55). Do not apply directly: apply an overlay.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - storageclass.yaml
+  - service.yaml
+  - statefulset.yaml

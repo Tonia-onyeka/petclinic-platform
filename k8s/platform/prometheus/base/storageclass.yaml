@@ -1,0 +1,21 @@
+# CSI-backed class for the Prometheus volume. The EBS CSI add-on creates the volume when the PVC is used.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: prometheus-gp3
+  labels:
+    app.kubernetes.io/name: prometheus-gp3
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+# Dev data is disposable: deleting the PVC deletes the EBS volume, so no orphan is billed.
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+parameters:
+  type: gp3
+  encrypted: "true"
+  tagSpecification_1: "Project=petclinic"
+  # tagSpecification_2 (Environment) is added by each environment's overlay.
+  tagSpecification_3: "ManagedBy=ebs-csi-driver"
