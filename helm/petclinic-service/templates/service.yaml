@@ -1,6 +1,7 @@
 {{- $v := include "petclinic-service.values" . | fromYaml }}
 {{- if $v.enabled }}
 {{- $svc := default dict $v.service }}
+{{- $mgmt := default dict $v.management }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,6 +16,12 @@ spec:
       port: {{ $svc.port | default $v.containerPort }}
       targetPort: {{ $svc.targetPort | default "http" }}
       protocol: {{ $svc.protocol | default "TCP" }}
+    {{- with $mgmt.port }}
+    - name: management
+      port: {{ . }}
+      targetPort: management
+      protocol: TCP
+    {{- end }}
   selector:
     {{- include "petclinic-service.selectorLabels" . | nindent 4 }}
 {{- end }}

@@ -14,8 +14,17 @@ containerPort: 8082
 service:
   port: 8082
 springProfiles: docker,mysql
+management:
+  # Actuator on its own internal port. The ALB and the gateway only reach the application port, so
+  # /actuator/* is no longer served publicly. Prometheus scrapes this port (helm-values: management.port).
+  port: 9091
 config:
   CONFIG_SERVER_URL: "http://config-server:8888"
+  # Only health and prometheus are exposed (the chart default is health).
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,prometheus"
+  # Publishes http_server_requests_seconds_bucket, which the p95/p99 dashboards and alerts need.
+  # Equals management.metrics.distribution.percentiles-histogram.http.server.requests=true.
+  MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS: "true"
 secrets:
   - name: SPRING_DATASOURCE_USERNAME
     secretName: rds-credentials
@@ -23,7 +32,8 @@ secrets:
   - name: SPRING_DATASOURCE_PASSWORD
     secretName: rds-credentials
     key: password
-# Also waits for customers-service: visits.pet_id references pets.id (foreign key).
+# Also waits for customers-service: visits.pet_id references pets.id (foreign key). Its health is on the
+# management port (9091), not the application port.
 initContainers:
   - name: wait-for-config-server
     image: busybox:1.36
@@ -57,7 +67,7 @@ initContainers:
         memory: 512Mi
   - name: wait-for-customers-service
     image: busybox:1.36
-    command: ['sh', '-c', 'until wget -qO- http://customers-service:8081/actuator/health; do sleep 5; done']
+    command: ['sh', '-c', 'until wget -qO- http://customers-service:9091/actuator/health; do sleep 5; done']
     securityContext:
       allowPrivilegeEscalation: false
       capabilities:
