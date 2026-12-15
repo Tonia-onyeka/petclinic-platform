@@ -1,0 +1,13 @@
+# The monitoring namespace must be created BEFORE the prometheus-dev Argo CD Application is synced:
+#   kubectl apply -f k8s/platform/prometheus/base/namespace.yaml
+# It is deliberately not listed in kustomization.yaml, so Argo CD does not manage it and cannot prune it
+# or delete it with the Application. Deleting the namespace deletes the metrics volume. Do not add it back.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/name: monitoring
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure

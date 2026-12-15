@@ -1,0 +1,38 @@
+# Dev scrape configuration (PETPLAT-55). Targets and ports: docs/technical-spec.md, "Scrape Targets".
+# All targets report DOWN until the services serve Prometheus metrics: no service is changed here.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: config-server
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['config-server.petclinic-dev:8888']
+  - job_name: discovery-server
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['discovery-server.petclinic-dev:8761']
+  - job_name: api-gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['api-gateway.petclinic-dev:8080']
+  - job_name: customers-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['customers-service.petclinic-dev:8081']
+  - job_name: visits-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['visits-service.petclinic-dev:8082']
+  - job_name: vets-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['vets-service.petclinic-dev:8083']
+  - job_name: genai-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['genai-service.petclinic-dev:8084']
+  - job_name: admin-server
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['admin-server.petclinic-dev:9090']

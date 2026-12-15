@@ -1,0 +1,33 @@
+# Dev Prometheus. Render without a cluster: kubectl kustomize k8s/platform/prometheus/overlays/dev
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+configMapGenerator:
+  # A changed file gives the ConfigMap a new name, so Prometheus restarts with the new settings.
+  - name: prometheus-config
+    namespace: monitoring
+    files:
+      - prometheus.yml
+  - name: prometheus-retention
+    namespace: monitoring
+    literals:
+      - RETENTION_TIME=7d
+      # Safety cap so the 10Gi volume does not fill up. Whichever limit is reached first applies, so
+      # if the data exceeds 8GB, the oldest blocks are deleted and retention drops below 7 days.
+      - RETENTION_SIZE=8GB
+patches:
+  # Environment tag for the EBS volume. It is set here because the base is shared by all environments.
+  - target:
+      kind: StorageClass
+      name: prometheus-gp3
+    patch: |-
+      - op: add
+        path: /parameters/tagSpecification_2
+        value: "Environment=dev"
+generatorOptions:
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure

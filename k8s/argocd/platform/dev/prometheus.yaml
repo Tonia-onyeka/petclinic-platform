@@ -1,0 +1,25 @@
+# Prometheus in dev (PETPLAT-55). Auto-sync with prune and self-heal, like the dev service Applications.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: prometheus-dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: prometheus-dev
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: dev
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tonia-onyeka/petclinic-platform.git
+    targetRevision: main
+    path: k8s/platform/prometheus/overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
