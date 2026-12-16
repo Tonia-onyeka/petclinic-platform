@@ -1,0 +1,25 @@
+# Zipkin in dev (PETPLAT-60).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: zipkin-dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: zipkin-dev
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: dev
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tonia-onyeka/petclinic-platform.git
+    targetRevision: main
+    path: k8s/platform/zipkin
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tracing
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -1,0 +1,93 @@
+# Dev alert rules (PETPLAT-58). Conditions follow docs/technical-spec.md, "Alert Rules (Prometheus)".
+# Loaded through rule_files in prometheus.yml. This file is in the prometheus-config ConfigMap (kustomization.yaml),
+# which is mounted next to prometheus.yml. Unit tests: alert-rules.test.yml (promtool test rules).
+#
+# Availability rules:
+#   ServiceDown            a scrape target with up == 0. Only services that can be scraped have a target.
+#   DeploymentUnavailable  no available replica for 5m, for every Deployment in petclinic-dev. This is the
+#                          availability alert for config-server, discovery-server and admin-server.
+#
+# Application rules cover the services that expose Prometheus metrics (api-gateway, customers, visits, vets, genai):
+#   HighErrorRate   5xx share of http_server_requests, per job.
+#   HighLatency     p95 of http_server_requests, per job. Needs the histogram, which the services publish through
+#                   MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS=true.
+#   Both exclude uri /actuator* (probes, ALB health checks, scrapes), which would dilute the real request figures.
+#   HighErrorRate and HighLatency evaluate only while a job has request series. A service with no traffic has
+#   none and cannot trigger them.
+#
+# Container rules cover every container in petclinic-dev:
+#   PodRestartLoop   kube_pod_container_status_restarts_total from kube-state-metrics.
+#   HighMemoryUsage  cAdvisor working set divided by the memory limit. Containers without a limit are skipped.
+groups:
+  - name: petclinic-availability
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (up == 0 for 1m)."
+
+      - alert: DeploymentUnavailable
+        expr: |
+          kube_deployment_status_replicas_available{namespace="petclinic-dev"} == 0
+            and on (namespace, deployment)
+          kube_deployment_spec_replicas{namespace="petclinic-dev"} > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.deployment }} has no available replica"
+          description: "Deployment {{ $labels.deployment }} has had no available replica for 5m."
+
+  - name: petclinic-http
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          sum by (job) (rate(http_server_requests_seconds_count{status=~"5..",uri!~"/actuator.*"}[5m]))
+            /
+          sum by (job) (rate(http_server_requests_seconds_count{uri!~"/actuator.*"}[5m]))
+            > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} is returning many 5xx responses"
+          description: "{{ $labels.job }}: {{ $value | humanizePercentage }} of requests failed with 5xx over 5m (threshold 5%)."
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(http_server_requests_seconds_bucket{uri!~"/actuator.*"}[5m]))
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} p95 latency is high"
+          description: "{{ $labels.job }}: p95 request latency is {{ $value | humanizeDuration }} over 5m (threshold 500ms)."
+
+  - name: petclinic-containers
+    rules:
+      - alert: PodRestartLoop
+        expr: increase(kube_pod_container_status_restarts_total{namespace="petclinic-dev"}[15m]) > 3
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.pod }} is restarting repeatedly"
+          description: "Container {{ $labels.container }} in {{ $labels.pod }} restarted more than 3 times in 15m."
+
+      - alert: HighMemoryUsage
+        expr: |
+          container_memory_working_set_bytes{namespace="petclinic-dev"}
+            /
+          (container_spec_memory_limit_bytes{namespace="petclinic-dev"} > 0)
+            > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.pod }} memory is close to its limit"
+          description: "Container {{ $labels.container }} in {{ $labels.pod }} uses {{ $value | humanizePercentage }} of its memory limit (threshold 80%)."

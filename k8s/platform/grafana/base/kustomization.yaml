@@ -1,0 +1,25 @@
+# Grafana (PETPLAT-56). Do not apply directly: apply an overlay.
+# The dashboards ConfigMap (PETPLAT-57) is added by the overlay from k8s/base/observability/grafana-dashboards/.
+# The admin Secret "grafana-admin" (keys admin-user, admin-password) is NOT in Git. Create it in "monitoring" before the
+# Application syncs: kubectl create secret generic grafana-admin -n monitoring --from-literal=admin-user=... --from-literal=admin-password=...
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service.yaml
+  - statefulset.yaml
+configMapGenerator:
+  # A changed file gives the ConfigMap a new name, so Grafana restarts with the new settings.
+  - name: grafana-datasources
+    namespace: monitoring
+    files:
+      - datasources.yaml
+  - name: grafana-dashboard-provider
+    namespace: monitoring
+    files:
+      - dashboards.yaml
+generatorOptions:
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure

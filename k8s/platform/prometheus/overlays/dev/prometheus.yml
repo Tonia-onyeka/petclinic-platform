@@ -1,9 +1,17 @@
 # Dev scrape configuration (PETPLAT-55). Targets follow docs/technical-spec.md, "Scrape Targets", except that
-# api-gateway, customers, visits and vets use their internal management port 9091 (helm-values: management.port),
-# not the application ports 8080-8083 listed there.
+# api-gateway, customers, visits, vets and genai use their internal management port 9091 (helm-values:
+# management.port), not the application ports 8080-8084 listed there.
+# Alert rules (PETPLAT-58) are in alert-rules.yml, mounted in the same directory. Alertmanager (PETPLAT-103,
+# alertmanager.yaml) delivers them.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager.monitoring:9093']
+rule_files:
+  - /etc/prometheus/alert-rules.yml
 scrape_configs:
   - job_name: api-gateway
     metrics_path: /actuator/prometheus
@@ -22,24 +30,46 @@ scrape_configs:
     static_configs:
       - targets: ['vets-service.petclinic-dev:9091']
 
-  # Disabled until the services can serve /actuator/prometheus. To restore a job, move it above this comment
-  # and remove the leading "# ". Reasons:
-  #   config-server, discovery-server, admin-server: no micrometer-registry-prometheus (config-server also has
-  #     no Actuator), so they need an application change first.
-  #   genai-service: not deployed (needs the openai-api-key secret).
-  # - job_name: config-server
-  #   metrics_path: /actuator/prometheus
-  #   static_configs:
-  #     - targets: ['config-server.petclinic-dev:8888']
-  # - job_name: discovery-server
-  #   metrics_path: /actuator/prometheus
-  #   static_configs:
-  #     - targets: ['discovery-server.petclinic-dev:8761']
-  # - job_name: admin-server
-  #   metrics_path: /actuator/prometheus
-  #   static_configs:
-  #     - targets: ['admin-server.petclinic-dev:9090']
-  # - job_name: genai-service
-  #   metrics_path: /actuator/prometheus
-  #   static_configs:
-  #     - targets: ['genai-service.petclinic-dev:8084']
+  # Restart counts and Deployment availability (kube-state-metrics.yaml).
+  - job_name: kube-state-metrics
+    static_configs:
+      - targets: ['kube-state-metrics.monitoring:8080']
+
+  # Container memory and CPU: every kubelet's cAdvisor endpoint, found through node discovery
+  # (prometheus-rbac.yaml). The kubelet serving certificates are signed by the cluster CA and carry the node's
+  # internal IP, so TLS is verified.
+  - job_name: kubelet-cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    kubernetes_sd_configs:
+      - role: node
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+    metric_relabel_configs:
+      # Keep only the series the alerts and dashboards use, for petclinic-dev containers.
+      - source_labels: [__name__, namespace]
+        regex: 'container_(memory_working_set_bytes|spec_memory_limit_bytes|cpu_usage_seconds_total);petclinic-dev'
+        action: keep
+      # Drop the pod-level and pause-container series.
+      - source_labels: [container]
+        regex: '|POD'
+        action: drop
+
+  # genai-service is found by DNS, so it has no target (and raises no alert) until its Service exists.
+  - job_name: genai-service
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: ['genai-service.petclinic-dev.svc.cluster.local']
+        type: A
+        port: 9091
+
+  # config-server, discovery-server and admin-server have no job: their images have no Prometheus registry, so a
+  # scrape would only raise a false ServiceDown. They are covered by the Kubernetes metrics above
+  # (DeploymentUnavailable, PodRestartLoop, HighMemoryUsage). Add jobs on ports 8888, 8761 and 9090 once their
+  # images include micrometer-registry-prometheus and serve /actuator/prometheus, and expose that endpoint in
+  # helm-values/dev.yaml.

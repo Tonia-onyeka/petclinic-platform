@@ -130,7 +130,20 @@ exp_inits() {
 is_db_service() { case "$1" in customers-service|visits-service|vets-service) return 0 ;; *) return 1 ;; esac; }
 # Services whose Actuator runs on the internal management port 9091 (helm-values: management.port).
 # Prometheus scrapes that port, and the probes (and, for api-gateway, the ALB health check) use it.
-has_mgmt() { case "$1" in api-gateway|customers-service|visits-service|vets-service) return 0 ;; *) return 1 ;; esac; }
+# genai-service has it in dev only (helm-values/dev.yaml). VENV is the environment being checked.
+VENV=""
+has_mgmt() {
+  case "$1" in
+    api-gateway|customers-service|visits-service|vets-service) return 0 ;;
+    genai-service) [[ "$VENV" == dev ]] ;;
+    *) return 1 ;;
+  esac
+}
+# Services whose image can export traces, configured in dev only.
+has_tracing() {
+  [[ "$VENV" == dev ]] || return 1
+  case "$1" in api-gateway|customers-service|visits-service|vets-service|genai-service) return 0 ;; *) return 1 ;; esac
+}
 exp_profiles() { if is_db_service "$1"; then echo "docker,mysql"; else echo "docker"; fi; }
 # Prints a replica count, or "omitted" when an HPA owns the count (prod only).
 exp_replicas() {
@@ -171,6 +184,8 @@ exp_cm_keys() { # service -> sorted key list
   if [[ "$1" == config-server ]]; then k="$k GIT_REPO"; else k="$k CONFIG_SERVER_URL"; fi
   [[ "$1" == api-gateway ]] && k="$k DISCOVERY_SERVER_URL"
   has_mgmt "$1" && k="$k MANAGEMENT_SERVER_PORT MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS"
+  [[ "$1" == genai-service && "$VENV" == dev ]] && k="$k SPRING_AUTOCONFIGURE_EXCLUDE"
+  has_tracing "$1" && k="$k MANAGEMENT_TRACING_EXPORT_ZIPKIN_ENDPOINT"
   is_db_service "$1" && k="$k SPRING_DATASOURCE_URL"
   echo "$k" | tr ' ' '\n' | LC_ALL=C sort | paste -sd' ' -
 }
@@ -184,7 +199,9 @@ exp_cm_value() { # service key -> expected value (not for SPRING_DATASOURCE_URL)
       if [[ "$1" == config-server ]]; then echo "health,info,metrics,prometheus"
       elif has_mgmt "$1"; then echo "health,prometheus"
       else echo "health"; fi ;;
+    SPRING_AUTOCONFIGURE_EXCLUDE) echo "org.springframework.boot.tomcat.autoconfigure.actuate.web.server.TomcatReactiveManagementContextAutoConfiguration" ;;
     MANAGEMENT_SERVER_PORT) echo 9091 ;;
+    MANAGEMENT_TRACING_EXPORT_ZIPKIN_ENDPOINT) echo "http://zipkin.tracing:9411/api/v2/spans" ;;
     MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS) echo true ;;
   esac
 }
@@ -335,6 +352,7 @@ chk() { # description command...
 
 assert_rendered() { # env service docs-dir rendered-file
   local env="$1" svc="$2" d="$3" all="$4"
+  VENV="$env"
   local port inits reps hpa pdb a e
   port="$(exp_port "$svc")"; inits="$(exp_inits "$svc")"
   reps="$(exp_replicas "$env" "$svc")"; hpa="$(exp_hpa "$env" "$svc")"

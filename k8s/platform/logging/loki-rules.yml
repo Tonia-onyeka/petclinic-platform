@@ -1,0 +1,19 @@
+# Log alerts (PETPLAT-59), docs/technical-spec.md "Loki Alert Rules". Sent through Alertmanager.
+groups:
+  - name: petclinic-logs
+    rules:
+      - alert: LogErrorSpike
+        expr: sum by (namespace, container) (rate({namespace=~"petclinic-.*"} |= "ERROR" [5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.container }} is logging many errors"
+          description: "{{ $labels.container }}: more than 0.5 ERROR lines per second for 5m."
+      - alert: JVMOutOfMemory
+        expr: sum by (namespace, pod, container) (count_over_time({namespace=~"petclinic-.*"} |= "OutOfMemoryError" [5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.container }} logged OutOfMemoryError"
+          description: "{{ $labels.pod }} logged OutOfMemoryError in the last 5m."

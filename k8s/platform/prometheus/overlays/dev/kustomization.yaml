@@ -3,12 +3,22 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+  # PETPLAT-58: exporter and permissions for the PodRestartLoop and HighMemoryUsage alerts.
+  - kube-state-metrics.yaml
+  - prometheus-rbac.yaml
+  # PETPLAT-103: alert delivery.
+  - alertmanager.yaml
 configMapGenerator:
   # A changed file gives the ConfigMap a new name, so Prometheus restarts with the new settings.
   - name: prometheus-config
     namespace: monitoring
     files:
       - prometheus.yml
+      - alert-rules.yml
+  - name: alertmanager-config
+    namespace: monitoring
+    files:
+      - alertmanager.yml
   - name: prometheus-retention
     namespace: monitoring
     literals:
@@ -17,6 +27,17 @@ configMapGenerator:
       # if the data exceeds 8GB, the oldest blocks are deleted and retention drops below 7 days.
       - RETENTION_SIZE=8GB
 patches:
+  # The kubelet cAdvisor scrape needs an identity and its token. The shared base keeps both off.
+  - target:
+      kind: StatefulSet
+      name: prometheus
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: prometheus
+      - op: replace
+        path: /spec/template/spec/automountServiceAccountToken
+        value: true
   # Environment tag for the EBS volume. It is set here because the base is shared by all environments.
   - target:
       kind: StorageClass

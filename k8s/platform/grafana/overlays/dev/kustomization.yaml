@@ -1,0 +1,7 @@
+# Dev Grafana. Render without a cluster: kubectl kustomize k8s/platform/grafana/overlays/dev
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  # ConfigMap "grafana-dashboards" (PETPLAT-57), stored at the path the backlog requires.
+  - ../../../../base/observability/grafana-dashboards

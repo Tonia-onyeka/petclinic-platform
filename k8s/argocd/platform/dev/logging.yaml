@@ -1,0 +1,25 @@
+# Loki and Fluent Bit in dev (PETPLAT-59). Apply after prometheus-dev has synced (namespace and StorageClass).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: logging-dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: logging-dev
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: dev
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tonia-onyeka/petclinic-platform.git
+    targetRevision: main
+    path: k8s/platform/logging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -1,0 +1,6 @@
+# Tracing in dev (PETPLAT-60). Render without a cluster: kubectl kustomize k8s/platform/zipkin
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - zipkin.yaml
