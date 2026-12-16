@@ -7,7 +7,7 @@
 # Note: terraform test cannot assert that a resource is absent. These runs pin every
 # ALB/node/RDS/cluster rule to its exact port and source, so a NodePort rule cannot be
 # smuggled into an existing rule. A brand-new NodePort rule resource is caught by the
-# plan review (expected: 22 resources, no 30000-32767) and by the grep check in
+# plan review (expected: 24 resources, no 30000-32767) and by the grep check in
 # docs/adr/0012-alb-ip-target-type-and-sg-ownership.md.
 
 provider "aws" {
@@ -98,5 +98,25 @@ run "cluster_ingress_443_from_nodes_only" {
       aws_vpc_security_group_ingress_rule.cluster_api_from_nodes.cidr_ipv4 == null
     )
     error_message = "EKS cluster SG must allow TCP 443 from the EKS node SG only."
+  }
+}
+
+# ALB health check of the api-gateway management port: exactly TCP 9091, between the ALB SG and the
+# node SG in both directions, never a CIDR. The 8080 rules above stay exactly as they are.
+run "management_port_9091_alb_only" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.node_from_alb_management.ip_protocol == "tcp" &&
+      aws_vpc_security_group_ingress_rule.node_from_alb_management.from_port == 9091 &&
+      aws_vpc_security_group_ingress_rule.node_from_alb_management.to_port == 9091 &&
+      aws_vpc_security_group_ingress_rule.node_from_alb_management.cidr_ipv4 == null &&
+      aws_vpc_security_group_egress_rule.alb_to_nodes_management.ip_protocol == "tcp" &&
+      aws_vpc_security_group_egress_rule.alb_to_nodes_management.from_port == 9091 &&
+      aws_vpc_security_group_egress_rule.alb_to_nodes_management.to_port == 9091 &&
+      aws_vpc_security_group_egress_rule.alb_to_nodes_management.cidr_ipv4 == null
+    )
+    error_message = "TCP 9091 must be allowed between the ALB SG and the node SG only (no CIDR, no wider range)."
   }
 }
