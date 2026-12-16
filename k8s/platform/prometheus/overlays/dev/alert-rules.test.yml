@@ -1,0 +1,194 @@
+# Unit tests for alert-rules.yml (PETPLAT-58). Not part of the ConfigMap. Run from this directory:
+#   docker run --rm --entrypoint promtool -v "$PWD":/work -w /work quay.io/prometheus/prometheus:v3.1.0 \
+#     test rules alert-rules.test.yml
+rule_files:
+  - alert-rules.yml
+evaluation_interval: 15s
+
+tests:
+  # ServiceDown: fires after the target has been down for the 1m "for" period, not before.
+  - name: service-down
+    interval: 1m
+    input_series:
+      - series: 'up{job="api-gateway", instance="api-gateway.petclinic-dev:9091"}'
+        values: '1 1 0 0 0 0'
+      - series: 'up{job="customers-service", instance="customers-service.petclinic-dev:9091"}'
+        values: '1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: api-gateway
+              instance: api-gateway.petclinic-dev:9091
+            exp_annotations:
+              summary: "api-gateway is down"
+              description: "Prometheus cannot scrape api-gateway.petclinic-dev:9091 (up == 0 for 1m)."
+
+  # DeploymentUnavailable: fires for a Deployment with no available replica; not for a healthy one or one scaled to 0.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="petclinic-dev", deployment="config-server"}'
+        values: '0x10'
+      - series: 'kube_deployment_spec_replicas{namespace="petclinic-dev", deployment="config-server"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="petclinic-dev", deployment="admin-server"}'
+        values: '1x10'
+      - series: 'kube_deployment_spec_replicas{namespace="petclinic-dev", deployment="admin-server"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_available{namespace="petclinic-dev", deployment="visits-service"}'
+        values: '0x10'
+      - series: 'kube_deployment_spec_replicas{namespace="petclinic-dev", deployment="visits-service"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DeploymentUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DeploymentUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: petclinic-dev
+              deployment: config-server
+            exp_annotations:
+              summary: "config-server has no available replica"
+              description: "Deployment config-server has had no available replica for 5m."
+
+  # HighErrorRate: customers-service has 10% 5xx (fires), visits-service has 1% (does not). Actuator requests are
+  # ignored: heavy Actuator successes must not hide the customers errors, and Actuator 5xx alone must not fire.
+  - name: high-error-rate
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="customers-service", instance="a", status="200", uri="/owners"}'
+        values: '0+90x15'
+      - series: 'http_server_requests_seconds_count{job="customers-service", instance="a", status="500", uri="/owners"}'
+        values: '0+10x15'
+      - series: 'http_server_requests_seconds_count{job="visits-service", instance="b", status="200", uri="/visits"}'
+        values: '0+99x15'
+      - series: 'http_server_requests_seconds_count{job="visits-service", instance="b", status="500", uri="/visits"}'
+        values: '0+1x15'
+      - series: 'http_server_requests_seconds_count{job="customers-service", instance="a", status="200", uri="/actuator/health"}'
+        values: '0+10000x15'
+      - series: 'http_server_requests_seconds_count{job="api-gateway", instance="g", status="200", uri="/api/gateway/owners/{ownerId}"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_count{job="api-gateway", instance="g", status="503", uri="/actuator/health"}'
+        values: '0+100x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: customers-service
+            exp_annotations:
+              summary: "customers-service is returning many 5xx responses"
+              description: "customers-service: 10% of requests failed with 5xx over 5m (threshold 5%)."
+
+  # HighLatency: api-gateway p95 is about 0.95s (fires), vets-service p95 is about 0.095s (does not). Actuator
+  # requests are ignored: fast gateway probes must not hide it, and slow visits Actuator calls must not fire.
+  - name: high-latency
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{job="api-gateway", instance="g", le="0.5"}'
+        values: '0+50x15'
+      - series: 'http_server_requests_seconds_bucket{job="api-gateway", instance="g", le="1.0"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="api-gateway", instance="g", le="+Inf"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="vets-service", instance="v", le="0.1"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="vets-service", instance="v", le="0.5"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="vets-service", instance="v", le="+Inf"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="api-gateway", instance="g", uri="/actuator/health", le="0.5"}'
+        values: '0+100000x15'
+      - series: 'http_server_requests_seconds_bucket{job="api-gateway", instance="g", uri="/actuator/health", le="1.0"}'
+        values: '0+100000x15'
+      - series: 'http_server_requests_seconds_bucket{job="api-gateway", instance="g", uri="/actuator/health", le="+Inf"}'
+        values: '0+100000x15'
+      - series: 'http_server_requests_seconds_bucket{job="visits-service", instance="b", uri="/pets/visits", le="0.5"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="visits-service", instance="b", uri="/pets/visits", le="1.0"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="visits-service", instance="b", uri="/pets/visits", le="+Inf"}'
+        values: '0+100x15'
+      - series: 'http_server_requests_seconds_bucket{job="visits-service", instance="b", uri="/actuator/prometheus", le="0.5"}'
+        values: '0x15'
+      - series: 'http_server_requests_seconds_bucket{job="visits-service", instance="b", uri="/actuator/prometheus", le="1.0"}'
+        values: '0+100000x15'
+      - series: 'http_server_requests_seconds_bucket{job="visits-service", instance="b", uri="/actuator/prometheus", le="+Inf"}'
+        values: '0+100000x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: api-gateway
+            exp_annotations:
+              summary: "api-gateway p95 latency is high"
+              description: "api-gateway: p95 request latency is 950ms over 5m (threshold 500ms)."
+
+  # PodRestartLoop: the looping pod gains 6 restarts inside 15m (fires); the other gains 2 (does not).
+  - name: pod-restart-loop
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics", namespace="petclinic-dev", pod="vets-looping", container="vets-service"}'
+        values: '0x5 1 2 3 4 5 6x10'
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics", namespace="petclinic-dev", pod="visits-ok", container="visits-service"}'
+        values: '0x5 1 2x14'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PodRestartLoop
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PodRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kube-state-metrics
+              namespace: petclinic-dev
+              pod: vets-looping
+              container: vets-service
+            exp_annotations:
+              summary: "vets-looping is restarting repeatedly"
+              description: "Container vets-service in vets-looping restarted more than 3 times in 15m."
+
+  # HighMemoryUsage: 90% of the limit (fires after 5m), 50% (does not), and no limit at all (skipped).
+  - name: high-memory-usage
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="kubelet-cadvisor", namespace="petclinic-dev", pod="customers-full", container="customers-service"}'
+        values: '900x15'
+      - series: 'container_spec_memory_limit_bytes{job="kubelet-cadvisor", namespace="petclinic-dev", pod="customers-full", container="customers-service"}'
+        values: '1000x15'
+      - series: 'container_memory_working_set_bytes{job="kubelet-cadvisor", namespace="petclinic-dev", pod="admin-ok", container="admin-server"}'
+        values: '500x15'
+      - series: 'container_spec_memory_limit_bytes{job="kubelet-cadvisor", namespace="petclinic-dev", pod="admin-ok", container="admin-server"}'
+        values: '1000x15'
+      - series: 'container_memory_working_set_bytes{job="kubelet-cadvisor", namespace="petclinic-dev", pod="nolimit", container="x"}'
+        values: '900x15'
+      - series: 'container_spec_memory_limit_bytes{job="kubelet-cadvisor", namespace="petclinic-dev", pod="nolimit", container="x"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighMemoryUsage
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HighMemoryUsage
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubelet-cadvisor
+              namespace: petclinic-dev
+              pod: customers-full
+              container: customers-service
+            exp_annotations:
+              summary: "customers-full memory is close to its limit"
+              description: "Container customers-service in customers-full uses 90% of its memory limit (threshold 80%)."

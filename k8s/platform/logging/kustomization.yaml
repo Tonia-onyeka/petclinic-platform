@@ -1,0 +1,26 @@
+# Logging in dev (PETPLAT-59). Render without a cluster: kubectl kustomize k8s/platform/logging
+# The "monitoring" namespace and the StorageClass come from the Prometheus app.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - loki-workload.yaml
+  - fluent-bit.yaml
+configMapGenerator:
+  # A changed file gives the ConfigMap a new name, so the pods restart with it.
+  - name: loki-config
+    namespace: monitoring
+    files:
+      - loki.yaml
+  - name: loki-rules
+    namespace: monitoring
+    files:
+      - loki-rules.yml
+  - name: fluent-bit-config
+    namespace: monitoring
+    files:
+      - fluent-bit.conf
+generatorOptions:
+  labels:
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure

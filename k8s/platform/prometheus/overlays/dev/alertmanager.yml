@@ -1,0 +1,30 @@
+# Alert routing (PETPLAT-103). Critical alerts are sent at once; warnings are batched.
+# The Slack webhook URL is read from the Secret "alertmanager-slack" (key: webhook-url), created by hand and never
+# committed. Without the Secret, Alertmanager runs and shows alerts, but every notification fails.
+# Maintenance windows: create a silence in the UI (kubectl port-forward svc/alertmanager -n monitoring 9093).
+global:
+  resolve_timeout: 5m
+route:
+  receiver: slack
+  group_by: [alertname, job, deployment]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: slack
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1h
+inhibit_rules:
+  # A service that is down explains its own error and latency warnings.
+  - source_matchers: ['alertname="ServiceDown"']
+    target_matchers: ['alertname=~"HighErrorRate|HighLatency"']
+    equal: [job]
+receivers:
+  - name: slack
+    slack_configs:
+      - api_url_file: /etc/alertmanager-secrets/webhook-url
+        send_resolved: true
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
+        text: '{{ range .Alerts }}{{ .Annotations.summary }}: {{ .Annotations.description }}{{ "\n" }}{{ end }}'
