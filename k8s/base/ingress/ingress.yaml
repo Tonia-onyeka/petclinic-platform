@@ -5,6 +5,9 @@
 #   - the AWS Load Balancer Controller,
 #   - an ISSUED ACM certificate for the host below,
 #   - the namespace petclinic-dev and the Service api-gateway on port 8080 (E-8).
+# The health check uses the gateway's Actuator management port 9091 (helm-values/api-gateway.yaml). Apply this
+# file only after the TCP 9091 ALB-to-node security group rules exist (terraform/modules/vpc) and the gateway
+# pod serves /actuator/health on 9091; otherwise the ALB marks the targets unhealthy.
 # Applying creates a billed ALB once the controller can resolve the Service and the certificate.
 #
 # Certificate: there is deliberately no certificate-arn annotation. The controller finds the ACM
@@ -31,7 +34,7 @@ metadata:
     alb.ingress.kubernetes.io/ssl-redirect: "443"
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /actuator/health
-    alb.ingress.kubernetes.io/healthcheck-port: "8080"
+    alb.ingress.kubernetes.io/healthcheck-port: "9091"
     alb.ingress.kubernetes.io/tags: Project=petclinic,Environment=dev,ManagedBy=aws-load-balancer-controller
 spec:
   ingressClassName: alb

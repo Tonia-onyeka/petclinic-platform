@@ -216,6 +216,19 @@ resource "aws_vpc_security_group_ingress_rule" "node_from_alb" {
   description                  = "ALB to pods (traffic and health checks, target-type ip)"
 }
 
+# ALB -> api-gateway management port, for the ALB health check only (PETPLAT-55 follow-up). The gateway
+# serves Actuator on TCP 9091 (management.server.port), a port the Ingress and the gateway routes never
+# forward to, so only the ALB health check uses this rule. Pod-to-pod traffic (Prometheus scraping 9091)
+# is already covered by node_from_self. Still no NodePort range, and the source is the ALB SG, not a CIDR.
+resource "aws_vpc_security_group_ingress_rule" "node_from_alb_management" {
+  security_group_id            = aws_security_group.eks_node.id
+  referenced_security_group_id = aws_security_group.alb.id
+  ip_protocol                  = "tcp"
+  from_port                    = 9091
+  to_port                      = 9091
+  description                  = "ALB to pods, Actuator management port (health check only)"
+}
+
 resource "aws_vpc_security_group_egress_rule" "node_all" {
   security_group_id = aws_security_group.eks_node.id
   cidr_ipv4         = "0.0.0.0/0"
@@ -261,4 +274,13 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_nodes" {
   from_port                    = 8080
   to_port                      = 8080
   description                  = "ALB to pods (traffic and health checks, target-type ip)"
+}
+
+resource "aws_vpc_security_group_egress_rule" "alb_to_nodes_management" {
+  security_group_id            = aws_security_group.alb.id
+  referenced_security_group_id = aws_security_group.eks_node.id
+  ip_protocol                  = "tcp"
+  from_port                    = 9091
+  to_port                      = 9091
+  description                  = "ALB to pods, Actuator management port (health check only)"
 }

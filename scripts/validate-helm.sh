@@ -128,6 +128,9 @@ exp_inits() {
   esac
 }
 is_db_service() { case "$1" in customers-service|visits-service|vets-service) return 0 ;; *) return 1 ;; esac; }
+# Services whose Actuator runs on the internal management port 9091 (helm-values: management.port).
+# Prometheus scrapes that port, and the probes (and, for api-gateway, the ALB health check) use it.
+has_mgmt() { case "$1" in api-gateway|customers-service|visits-service|vets-service) return 0 ;; *) return 1 ;; esac; }
 exp_profiles() { if is_db_service "$1"; then echo "docker,mysql"; else echo "docker"; fi; }
 # Prints a replica count, or "omitted" when an HPA owns the count (prod only).
 exp_replicas() {
@@ -167,6 +170,7 @@ exp_cm_keys() { # service -> sorted key list
   local k="SPRING_PROFILES_ACTIVE MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE"
   if [[ "$1" == config-server ]]; then k="$k GIT_REPO"; else k="$k CONFIG_SERVER_URL"; fi
   [[ "$1" == api-gateway ]] && k="$k DISCOVERY_SERVER_URL"
+  has_mgmt "$1" && k="$k MANAGEMENT_SERVER_PORT MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS"
   is_db_service "$1" && k="$k SPRING_DATASOURCE_URL"
   echo "$k" | tr ' ' '\n' | LC_ALL=C sort | paste -sd' ' -
 }
@@ -177,7 +181,11 @@ exp_cm_value() { # service key -> expected value (not for SPRING_DATASOURCE_URL)
     DISCOVERY_SERVER_URL) echo "http://discovery-server:8761" ;;
     GIT_REPO) echo "https://github.com/spring-petclinic/spring-petclinic-microservices-config" ;;
     MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE)
-      if [[ "$1" == config-server ]]; then echo "health,info,metrics,prometheus"; else echo "health"; fi ;;
+      if [[ "$1" == config-server ]]; then echo "health,info,metrics,prometheus"
+      elif has_mgmt "$1"; then echo "health,prometheus"
+      else echo "health"; fi ;;
+    MANAGEMENT_SERVER_PORT) echo 9091 ;;
+    MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS) echo true ;;
   esac
 }
 # Expected init containers, in order, as init_records prints them.
@@ -191,7 +199,7 @@ exp_init_records() { # service
     visits-service)
       init_rec wait-for-config-server config-server:8888
       init_rec wait-for-discovery-server discovery-server:8761
-      init_rec wait-for-customers-service customers-service:8081 ;;
+      init_rec wait-for-customers-service customers-service:9091 ;;
     *)
       init_rec wait-for-config-server config-server:8888
       init_rec wait-for-discovery-server discovery-server:8761 ;;
@@ -222,6 +230,13 @@ probe_path() { # deployment-file probe-name
     $0==key {f=1; next}
     f && /^            httpGet:/ {h=1; next}
     f && h && /^              path:/ {print $2; exit}
+    f && /^          [A-Za-z]/ {exit}' "$1"
+}
+probe_port() { # deployment-file probe-name
+  awk -v key="          $2Probe:" '
+    $0==key {f=1; next}
+    f && /^            httpGet:/ {h=1; next}
+    f && h && /^              port:/ {print $2; exit}
     f && /^          [A-Za-z]/ {exit}' "$1"
 }
 secret_ref_ok() { # deployment-file envName secretName key
@@ -363,6 +378,17 @@ assert_rendered() { # env service docs-dir rendered-file
   chk "Service: expected port $port" grep -q -E "^      port: $port\$" "$svcf"
   chk "Service: expected targetPort http" grep -q -E "^      targetPort: http\$" "$svcf"
   chk "Service: expected port name http" grep -q -E "^    - name: http\$" "$svcf"
+  # Management port: only the services listed in has_mgmt have it, as a named container port and Service
+  # port 9091, and their probes use it.
+  local mp="http"
+  if has_mgmt "$svc"; then
+    mp="management"
+    chk "$svc: container port management 9091 missing" bash -c "grep -A1 -E '^            - name: management\$' '$dep' | grep -q -E '^              containerPort: 9091\$'"
+    chk "$svc: Service port management 9091 (targetPort management) missing" bash -c "grep -A2 -E '^    - name: management\$' '$svcf' | grep -q -E '^      port: 9091\$' && grep -A2 -E '^    - name: management\$' '$svcf' | grep -q -E '^      targetPort: management\$'"
+  else
+    chk "$svc: must not have a management container port" bash -c "! grep -q -E '^            - name: management\$' '$dep'"
+    chk "$svc: must not have a management Service port" bash -c "! grep -q -E '^    - name: management\$' '$svcf'"
+  fi
 
   # ConfigMap: exactly the expected keys (an extra or missing key fails), each with its expected value.
   # SPRING_DATASOURCE_URL carries the RDS endpoint, so only its shape is checked.
@@ -398,6 +424,8 @@ assert_rendered() { # env service docs-dir rendered-file
   for p in startup readiness liveness; do
     e="$(exp_probe_path "$svc" "$p")"; a="$(probe_path "$dep" "$p")"
     chk "$svc: $p probe path expected $e, got ${a:-none}" eq "$a" "$e"
+    a="$(probe_port "$dep" "$p")"
+    chk "$svc: $p probe port expected $mp, got ${a:-none}" eq "$a" "$mp"
   done
 
   # Init containers: the count, then every init container in full (name, image, wait target, security

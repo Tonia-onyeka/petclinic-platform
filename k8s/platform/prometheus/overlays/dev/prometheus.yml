@@ -1,7 +1,6 @@
 # Dev scrape configuration (PETPLAT-55). Targets follow docs/technical-spec.md, "Scrape Targets", except that
-# customers, visits and vets use their internal management port 9091 (helm-values: management.port), not the
-# application ports 8081-8083 listed there.
-# api-gateway stays on 8080 and reports DOWN until it moves to the management port (separate step).
+# api-gateway, customers, visits and vets use their internal management port 9091 (helm-values: management.port),
+# not the application ports 8080-8083 listed there.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -9,7 +8,7 @@ scrape_configs:
   - job_name: api-gateway
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ['api-gateway.petclinic-dev:8080']
+      - targets: ['api-gateway.petclinic-dev:9091']
   - job_name: customers-service
     metrics_path: /actuator/prometheus
     static_configs:
