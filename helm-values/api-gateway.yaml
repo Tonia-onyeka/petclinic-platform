@@ -11,8 +11,19 @@ containerPort: 8080
 service:
   port: 8080
 springProfiles: docker
+management:
+  # Actuator on its own internal port, as customers, visits and vets (PETPLAT-55). The gateway routes only
+  # forward application paths, so /actuator/* is no longer served on 8080. Prometheus scrapes this port
+  # (k8s/platform/prometheus/overlays/dev/prometheus.yml) and the ALB health check uses it
+  # (k8s/base/ingress/ingress.yaml, which needs the TCP 9091 ALB-to-node security group rules).
+  port: 9091
 config:
   CONFIG_SERVER_URL: "http://config-server:8888"
+  # Only health and prometheus are exposed (the chart default is health).
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,prometheus"
+  # Publishes http_server_requests_seconds_bucket, which the p95/p99 dashboards and alerts need.
+  # Equals management.metrics.distribution.percentiles-histogram.http.server.requests=true.
+  MANAGEMENT_METRICS_DISTRIBUTION_PERCENTILESHISTOGRAM_HTTP_SERVER_REQUESTS: "true"
   # Kept as in k8s/base/api-gateway (PETPLAT-43). The application takes its Eureka address from the
   # config repository, which names the same Service.
   DISCOVERY_SERVER_URL: "http://discovery-server:8761"
