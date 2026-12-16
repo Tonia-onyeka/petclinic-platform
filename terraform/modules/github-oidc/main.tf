@@ -98,6 +98,9 @@ resource "aws_iam_role_policy" "ecr_push" {
           "ecr:UploadLayerPart",
           "ecr:CompleteLayerUpload",
           "ecr:PutImage",
+          # Added by hand in AWS on 2026-12-08 and reconciled here. Scoped to the same repositories.
+          # Not confirmed to be needed: the build workflow only runs `docker push`.
+          "ecr:BatchGetImage",
         ]
         Resource = var.ecr_repository_arns
       },

@@ -100,6 +100,7 @@ run "ecr_push_limited_to_the_given_repositories" {
         "ecr:UploadLayerPart",
         "ecr:CompleteLayerUpload",
         "ecr:PutImage",
+        "ecr:BatchGetImage",
       ]) &&
       toset(jsondecode(aws_iam_role_policy.ecr_push.policy).Statement[1].Resource) == toset(var.ecr_repository_arns)
     )

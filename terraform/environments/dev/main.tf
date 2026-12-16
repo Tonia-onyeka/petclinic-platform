@@ -21,8 +21,8 @@ module "vpc" {
   tags                = local.common_tags
 }
 
-# EKS cluster, node group, access entries, add-ons (PETPLAT-15). Sizing and settings follow the spec:
-# t4g.small ON_DEMAND, 2/2/4 nodes (module defaults), control-plane logs kept 7 days.
+# EKS cluster, node group, access entries, add-ons (PETPLAT-15). Dev runs t4g.medium ON_DEMAND nodes
+# (min 2, desired 3, max 4), control-plane logs kept 7 days.
 module "eks" {
   source = "../../modules/eks"
 
@@ -42,9 +42,11 @@ module "eks" {
   # small nodes. Prod keeps the module default of 2.
   ebs_csi_controller_replicas = 1
 
-  # Node group sizing, as PETPLAT-15 states it (identical to the module defaults, written out so
-  # the environment shows what it deploys).
-  node_instance_types = ["t4g.small"]
+  # Node group sizing. t4g.medium (4 GiB, 17 pods per node) replaces t4g.small: the observability,
+  # security and scaling workloads do not fit 3 x t4g.small. The instance type cannot change in place,
+  # so Terraform replaces the node group (destroy, then create): planned downtime, 6 vCPUs of the
+  # 8 vCPU EC2 quota in use at any time.
+  node_instance_types = ["t4g.medium"]
   node_min_size       = 2
   node_max_size       = 4
   node_desired_size   = 3
