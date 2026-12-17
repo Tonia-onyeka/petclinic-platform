@@ -45,3 +45,27 @@ openai_api_key_version = 0
 # Optional Config Server Git credentials: 0 creates nothing. Values come from
 # TF_VAR_config_server_git_username and TF_VAR_config_server_git_password.
 config_server_git_version = 0
+
+# --- Existing Dev environment only (skip this section for a first-time build). ---
+# The values above suit a first build. Against the Dev environment that already exists, they make the
+# plan destroy or create resources. In your terraform.tfvars, edit the lines above (do not add a second
+# copy of a variable) so that they match what is deployed:
+#
+#   create_alb_record  = true    # the ALB and its DNS record exist; false destroys the record
+#   enable_app_secrets = false   # no OpenAI key yet; true creates the secret and changes the ESO policy
+#   github_subject     = "<GITHUB_OIDC_SUBJECT>"   # exact subject, docs/github-actions-oidc.md section 2
+#   addon_versions     = { aws_ebs_csi_driver = "<DEPLOYED_EBS_CSI_VERSION>" }
+#
+# Also required:
+#   public_access_cidrs  the CIDRs currently allowed on the cluster, plus yours if it is missing
+#   access_entries       the existing administrator ARN, under the same key (admin)
+#
+# To read the deployed values (read-only, needs access to the AWS account):
+#   aws eks describe-addon --cluster-name petclinic-dev --addon-name aws-ebs-csi-driver \
+#     --region eu-central-1 --query addon.addonVersion
+#   aws eks describe-cluster --name petclinic-dev --region eu-central-1 \
+#     --query cluster.resourcesVpcConfig.publicAccessCidrs
+#   aws eks list-access-entries --cluster-name petclinic-dev --region eu-central-1
+#
+# Review the plan before any apply. With no intended change it must report "No changes"; adding your
+# own CIDR is the one expected in-place update of the cluster.
