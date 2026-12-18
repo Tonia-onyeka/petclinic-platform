@@ -1,13 +1,13 @@
 # GitHub Actions OIDC Federation to AWS
 
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-15
 **Purpose:** How GitHub Actions in the application repository gets AWS access to push images to ECR without long-lived keys: the trust relationship, the permissions, the one-time setup, the GitHub Secrets and troubleshooting. Covers PETPLAT-52.
 
 **Status (2026-12-07): deployed to AWS. The first successful GitHub Actions authentication with the role has not been demonstrated.**
 - **Deployed.** The IAM OIDC provider (`token.actions.githubusercontent.com`) and the role `petclinic-github-actions-role` with its inline ECR push policy exist in account `008093101263`. They were created by the Dev root from a reviewed saved plan (3 resources added, none changed or destroyed). Before the apply, a read-only check found no existing GitHub OIDC provider in the account.
 - **Trust policy verified.** The role's trust policy was read back from AWS (read-only) and matches the intended configuration: the GitHub OIDC provider as the only principal, audience `sts.amazonaws.com`, the single immutable subject in [section 2](#2-trust-relationship), and `StringEquals` only. This verified the policy text, not a real GitHub token.
 - **Not demonstrated.** No GitHub Actions run has assumed the role or pushed an image to ECR. The first run of the build workflow failed at startup because of the repository's action allowlist restrictions (reported; the allowlists were corrected afterwards), and a successful rerun is pending.
-- **Not read back.** The inline permissions policy was applied from the reviewed plan. It has not been read back from AWS and has not been exercised by a push.
+- **Read back (2026-12-15, read-only).** The inline policy in AWS had one more action than Terraform: `ecr:BatchGetImage`, added by hand on 2026-12-08 ([section 3](#3-permissions)). It is now in the module. The policy has not been exercised by a push.
 - **Secrets.** The GitHub Secrets are reported as configured in the application repository ([section 5](#5-github-secrets)). Their values have not been independently verified.
 
 ## Table of Contents
@@ -62,15 +62,15 @@ The role has one inline policy, `petclinic-github-actions-role-ecr-push`.
 | Statement | Actions | Resource |
 |-----------|---------|----------|
 | `EcrRegistryLogin` | `ecr:GetAuthorizationToken` | `*` |
-| `EcrPushToServiceRepositories` | `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage` | the 8 exact ARNs of the `petclinic-dev/{service}` repositories, taken from the `ecr` module output `repository_arns` |
+| `EcrPushToServiceRepositories` | `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:BatchGetImage` | the 8 exact ARNs of the `petclinic-dev/{service}` repositories, taken from the `ecr` module output `repository_arns` |
 
 **Documented exception to least privilege:** `ecr:GetAuthorizationToken` does not support resource-level permissions in IAM, so it must be allowed on `Resource: "*"`. The action only returns a registry login token and does not allow any image to be read or changed by itself. Every action that can change an image is limited to the exact repositories.
 
-Not granted: pull or read actions on images, delete actions, repository creation or policy changes, Terraform state access (S3, DynamoDB), EKS or Kubernetes access, and any Prod repository. CI never runs Terraform or `kubectl`.
+Not granted: any image read action other than `ecr:BatchGetImage` on the 8 repositories, delete actions, repository creation or policy changes, Terraform state access (S3, DynamoDB), EKS or Kubernetes access, and any Prod repository. CI never runs Terraform or `kubectl`.
 
 The repository list is validated: only `arn:aws:ecr:...:repository/petclinic-dev/...` ARNs, no wildcards, not empty. A Prod role would need its own list.
 
-**Possible additional action:** `docker buildx build --push` against ECR may also call `ecr:BatchGetImage`. This has not been tested. If the first push fails with `AccessDenied` for that action, add it to the push statement for the same repositories in a reviewed change. Do not widen the resource scope.
+**`ecr:BatchGetImage` (added by hand, now in Terraform):** the permission was added to the live policy in the AWS console on 2026-12-08 (CloudTrail `PutRolePolicy`, by the bootstrap IAM user), not through Terraform, and is reconciled into the module so that the next apply does not remove it. Whether CI needs it is **not confirmed**: the build workflow only runs `docker push` and never pulls, and no `BatchGetImage` call by the role was found in a limited CloudTrail search. It lets the role read images in the same 8 repositories. To drop it, check that a push succeeds without it, then remove it from the module and its test in a reviewed change. Do not widen the resource scope.
 
 ## 4. Setup procedure
 
@@ -179,7 +179,7 @@ The actions are referenced by version tag (`@v4`, `@v2`), not by commit SHA.
 | `EntityAlreadyExists` on apply (OIDC provider) | The provider already exists in the account | Set the Dev variable `github_oidc_provider_arn` to the existing ARN and plan again |
 | `AccessDeniedException` on `ecr:GetAuthorizationToken` | The policy was changed or detached | Re-apply the module |
 | `AccessDenied` on `ecr:PutImage` or layer upload | The repository is not in the list, for example a Prod repository or a new service | Add the exact ARN through the `ecr` module output. Do not use a wildcard |
-| `AccessDenied` on `ecr:BatchGetImage` during `buildx --push` | See the note in section 3 | Add the action in a reviewed change, same repositories |
+| `AccessDenied` on `ecr:BatchGetImage` | The policy was changed or the manual addition was lost (see section 3) | Re-apply the module, which now includes the action for the same repositories |
 | Dispatch call returns 401, 403 or 404 | `PLATFORM_REPO_TOKEN` expired, revoked or lacks access to the platform repository | Rotate the token (section 5) |
 
 ## 8. Limitations and open points

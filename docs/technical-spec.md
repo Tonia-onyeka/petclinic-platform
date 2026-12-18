@@ -907,7 +907,7 @@ Common steps are extracted into two reusable components, one per repository:
 | Audience | `sts.amazonaws.com` |
 | Subject Filter | `repo:{org}/{repo}:ref:refs/heads/main` |
 | IAM Role | `petclinic-github-actions-role` |
-| Permissions | ECR push only (`ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:PutImage`, layer upload actions) — no S3, no DynamoDB (CI workflows do not run Terraform) |
+| Permissions | ECR push only (`ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:PutImage`, `ecr:BatchGetImage`, layer upload actions; all but the login token limited to the 8 Dev repositories) — no S3, no DynamoDB (CI workflows do not run Terraform) |
 
 ### GitHub Secrets
 

@@ -25,9 +25,10 @@
    - [Rollback test plan (outstanding PETPLAT-54 criterion)](#rollback-test-plan-outstanding-petplat-54-criterion)
 4. [Database initialization](#database-initialization-petplat-24)
 5. [DNS and Ingress](#dns-and-ingress-e-6)
-6. [AWS Budget alerts](#aws-budget-alerts-petplat-75)
-7. [Karpenter node autoscaling](#karpenter-node-autoscaling-petplat-73)
-8. [Not covered yet](#not-covered-yet)
+6. [IAM least privilege](#iam-least-privilege-petplat-68)
+7. [AWS Budget alerts](#aws-budget-alerts-petplat-75)
+8. [Karpenter node autoscaling](#karpenter-node-autoscaling-petplat-73)
+9. [Not covered yet](#not-covered-yet)
 
 ## Conventions and prerequisites
 
@@ -719,6 +720,105 @@ curl -sI https://petclinic-dev.tonettech.name.ng/
 ### Teardown
 
 Before stopping for a long period or destroying dev, follow [ADR-0016, Teardown order](adr/0016-dns-delegation-and-alb-record.md#teardown-order). `scripts/stop-env.sh` leaves the ALB running and billed.
+
+## IAM least privilege (PETPLAT-68)
+
+Dev only. Read-only review of 2026-12-17. No IAM permission was changed. Prod is not deployed and its roles are not assessed.
+
+**Status labels:** **Verified** = checked against live AWS or the code. **Pending** = a change or decision is outstanding. **Not assessed** = not checked; do not assume it passes.
+
+Related: [IRSA Roles (spec)](technical-spec.md#irsa-roles), [ADR-0016](adr/0016-dns-delegation-and-alb-record.md), [ADR-0017](adr/0017-secrets-management-external-secrets.md), [GitHub Actions OIDC](github-actions-oidc.md)
+
+### Verified configuration
+
+#### Reviewed role inventory
+
+These are the six project roles that were reviewed. They are not necessarily the complete scope of PETPLAT-68.
+
+| Role | Purpose | Trusted by | Policies | Module |
+|------|---------|------------|----------|--------|
+| `petclinic-dev-eks-cluster-role` | EKS control plane | `eks.amazonaws.com` | `AmazonEKSClusterPolicy` | `terraform/modules/eks/` |
+| `petclinic-dev-eks-node-role` | Worker nodes | `ec2.amazonaws.com` | `AmazonEKSWorkerNodePolicy`, `AmazonEKS_CNI_Policy`, `AmazonEC2ContainerRegistryReadOnly` | `terraform/modules/eks/` |
+| `petclinic-dev-ebs-csi-role` | EBS volumes | Service account `kube-system/ebs-csi-controller-sa` | `AmazonEBSCSIDriverPolicy` | `terraform/modules/eks/` |
+| `petclinic-dev-eso-role` | External Secrets Operator | Service account `external-secrets/external-secrets-sa` | Inline, secrets read | `terraform/modules/eso/` |
+| `petclinic-dev-lb-controller-role` | AWS Load Balancer Controller | Service account `kube-system/aws-load-balancer-controller` | Customer managed | `terraform/modules/lb-controller/` |
+| `petclinic-github-actions-role` | CI image push | GitHub OIDC, one repository and branch | Inline, ECR push | `terraform/modules/github-oidc/` |
+
+The three service account trusts and the GitHub trust are pinned to one subject and the `sts.amazonaws.com` audience. No bastion role was found. The Karpenter role was created for dev by PETPLAT-73 (see [Karpenter](#karpenter-node-autoscaling-petplat-73)); the ArgoCD role in the spec has not been created.
+
+#### Permission scope and justification
+
+| Role | Scope | Justification |
+|------|-------|---------------|
+| Cluster | AWS managed; all 3 statements use `Resource: "*"` | Required by the spec for the EKS control plane |
+| Node | AWS managed; includes `Resource: "*"` | Node registration, pod networking, image pulls |
+| EBS CSI | AWS managed; only the read-only `Describe*` statement uses `Resource: "*"` | Required by the spec and PETPLAT-84 |
+| External Secrets | `GetSecretValue`, `DescribeSecret` on the exact ARN of `petclinic/dev/rds-credentials` | Sync of the database credentials |
+| Load balancer controller | No wildcard actions; 7 of 11 statements use `Resource: "*"` | Manages the ALB for the Ingress |
+| GitHub Actions | Push actions on the 8 `petclinic-dev` repositories; `GetAuthorizationToken` on `*` | CI pushes images; the login action has no resource-level permission |
+
+None of the six roles has a wildcard action (`*` or `service:*`). IAM Access Analyzer `validate-policy` returned no findings for the External Secrets, GitHub Actions and controller policies.
+
+#### AWS Load Balancer Controller
+
+The policy is the upstream v3.6.3 policy with security group, WAF and Shield writes removed. These permissions remain broad (see [ADR-0016, Remaining broad permissions](adr/0016-dns-delegation-and-alb-record.md#remaining-broad-permissions)):
+
+- Listener and rule create, modify and delete, listener certificates and rule priorities: `*` with no condition, so any load balancer in the account.
+- `RegisterTargets`, `DeregisterTargets`: any target group, no condition.
+- `AddTags`, `RemoveTags` on listeners and rules: no condition.
+
+AWS access data shows use of ACM, EC2, ELB and IAM permissions, and none of `cognito-idp`, `shield`, `waf-regional` or `wafv2`. WAF and Shield are disabled in the Helm values. Absence of use does not prove a permission is unneeded.
+
+#### GitHub Actions OIDC and External Secrets
+
+- GitHub Actions: CloudTrail lookup showed `PutImage` by this role and no `BatchGetImage`. AWS documents `ecr:BatchGetImage` as part of the push policy. See [GitHub Actions OIDC, Permissions](github-actions-oidc.md#3-permissions).
+- External Secrets: access data shows `GetSecretValue` in use, and the secret synced on schedule on 2026-12-17. A new secret needs its ARN added to the role before it can sync.
+
+#### Node role, VPC CNI and EBS CSI
+
+- Node role: has the three managed policies the module requires. Access data shows image pull and network interface actions in use, and no `eks` or `eks-auth` use.
+- Nodes require IMDSv2 with hop limit 1, which keeps ordinary pods from the node role.
+- VPC CNI: the add-on has no role of its own and uses the node role.
+- EBS CSI: the role has no Secrets Manager access and no wildcard actions. Apart from the `Describe*` statement, its permissions are limited to volume, snapshot and instance ARN patterns that are not tied to one cluster in every statement. Access data shows volume create, attach, detach and describe actions.
+
+### Recommendations (pending, not applied)
+
+| Recommendation | Note |
+|----------------|------|
+| Keep `ecr:BatchGetImage` on the GitHub Actions role | Documented by AWS for image push |
+| Narrow the controller's listener and rule permissions | Whether a cluster-tag condition works is not assessed |
+| Remove the unused Cognito, WAF and Shield reads | Cognito only if no Ingress will use it |
+| Use `AmazonEC2ContainerRegistryPullOnly` on the node role | Narrower than the ReadOnly policy |
+| Give the VPC CNI its own IRSA role, then remove `AmazonEKS_CNI_Policy` from the node role | Changes pod networking |
+
+Apply any permission change with a saved Terraform plan and a way back to the previous policy.
+
+### Pending decisions
+
+1. Accept the controller's `Resource: "*"` exception, or narrow it? ADR-0016 says it needs approval; no approval is recorded here.
+2. Do identities outside these six roles fall within PETPLAT-68?
+3. Are the EBS CSI policy's account-wide ARN patterns acceptable for an AWS managed policy that the spec requires?
+4. Which of the recommendations above are adopted?
+
+Account-level access hardening is **Pending**. Its details are not recorded in this repository.
+
+### Not assessed
+
+- `simulate-principal-policy` on any role.
+- `validate-policy` on the AWS managed policies.
+- Controller logs for `AccessDenied`.
+- Prod roles.
+
+### Acceptance status
+
+| Criterion | Status | Detail |
+|-----------|--------|--------|
+| No wildcard actions | **Pending** | Verified for the six reviewed roles; the full scope is undecided |
+| No wildcard resources where avoidable | **Pending** | Controller exception open; whether the AWS managed policies' scopes are avoidable is not assessed |
+| Node role has only required managed policies | **Pending** | Required three attached; narrower image policy not decided |
+| IRSA roles scoped to specific resources | **Pending** | External Secrets is scoped to one secret; controller is broad; EBS CSI scope not yet judged (decision 3) |
+| No bastion IAM role | **Verified** | None found |
+| All policies documented with justification | **Pending** | This section awaits review |
 
 ## AWS Budget alerts (PETPLAT-75)
 
