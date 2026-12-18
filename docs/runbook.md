@@ -822,6 +822,107 @@ aws ec2 describe-instances --region eu-central-1 --filters "Name=tag-key,Values=
 
 **Lesson:** the first test node ran for about 12 hours because the operator's public IP changed and the API became unreachable. Check the CIDR allow-list before leaving a test running.
 
+### Karpenter Spot capacity (PETPLAT-74)
+
+Dev only. A second NodePool, `spot`, prefers Spot instances (weight 100) and falls back to On-Demand; the On-Demand pool `default` from PETPLAT-73 is unchanged. Limits 4 vCPU and 8Gi. Spot uses its own vCPU quota. Design, cost and open items: [ADR-0019](adr/0019-karpenter-spot-nodepool.md). The interruption queue and EventBridge rules are the PETPLAT-73 ones.
+
+**Status:** the manifests, scripts and Terraform change are in the repo and tested locally. **Spot provisioning and interruption handling are not verified live yet**; the evidence table below says what has been run.
+
+### Procedure: Enable the Karpenter Spot NodePool (PETPLAT-74)
+
+**When:** once, after the PETPLAT-73 install, to allow Spot nodes.
+**Who:** infrastructure administrator with the `petclinic-bootstrap` profile and cluster access.
+**Time:** 10 minutes.
+
+**Steps:**
+1. Create the EC2 Spot service-linked role with Terraform: save a plan, check that it adds only `module.karpenter.aws_iam_service_linked_role.spot[0]`, then apply that file:
+   ```bash
+   PLAN_FILE="plan-$(date -u +%Y%m%dT%H%M%SZ).out"
+   terraform -chdir=terraform/environments/dev plan -input=false -out="$PLAN_FILE"
+   : "${PLAN_FILE:?run the plan step first in this shell}"
+   terraform -chdir=terraform/environments/dev apply "$PLAN_FILE"
+   ```
+   Run the plan, review it, and only then run the last two lines. The apply fails if the role already exists: then set `create_spot_service_linked_role = false` in `terraform/environments/dev/main.tf`.
+2. Apply the NodePool (the script checks that the role and the node class exist):
+   ```bash
+   scripts/install-karpenter.sh --spot
+   ```
+
+**Verify:**
+```bash
+aws iam get-role --role-name AWSServiceRoleForEC2Spot --query Role.Arn --output text
+kubectl get nodepool
+```
+- The role exists, and `default` and `spot` are both `Ready` with 0 nodes.
+
+**Rollback:**
+- Delete only the Spot NodePool. Karpenter drains and terminates its nodes, and the On-Demand NodePool `default`, the node class and the managed node group are not touched:
+  ```bash
+  kubectl delete nodepool spot --wait=true --timeout=10m
+  ```
+  Do not use the "remove all NodePools" command from the other procedure here: it also deletes `default`. This command does not touch the Spot service-linked role. Terraform owns that role, and a teardown of the dev environment would plan to delete it (see ADR-0019, Consequences).
+
+### Procedure: Test Spot scale-up (PETPLAT-74)
+
+**When:** after enabling the Spot NodePool.
+**Who:** infrastructure administrator.
+**Time:** 10 minutes. One Spot `t4g.medium` (about $0.02 per hour).
+
+**Steps:**
+1. Run the steps of [Test Karpenter scaling](#procedure-test-karpenter-scaling). With the Spot pool in place, the test pod lands on a Spot node first. To test the On-Demand pool instead, add `nodeSelector: {karpenter.sh/nodepool: default}` to the pod.
+
+**Verify:**
+```bash
+kubectl get nodeclaims -o custom-columns=NAME:.metadata.name,POOL:.metadata.labels.karpenter\.sh/nodepool,CAPACITY:.metadata.labels.karpenter\.sh/capacity-type,NODE:.status.nodeName
+aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:karpenter.sh/nodepool,Values=spot" "Name=instance-state-name,Values=pending,running" --query 'Reservations[].Instances[].[InstanceId,InstanceType,InstanceLifecycle]' --output text
+```
+- The NodeClaim shows pool `spot` and capacity `spot`, and EC2 reports `spot` as the instance lifecycle. If capacity shows `on-demand`, Spot was unavailable and the fallback was used: record that, not a pass.
+
+**Rollback:**
+- Delete the test workload as in the scaling test. Never terminate the instance directly.
+
+### Procedure: Test Spot interruption handling (simulated)
+
+**When:** after the Spot scale-up test, with the test pod still running on the Spot node.
+**Who:** infrastructure administrator with permission to send to the interruption queue.
+**Time:** 10 minutes. This is a **simulation**: it tests Karpenter's handling, not the EventBridge rule or a real AWS interruption.
+
+**Steps:**
+1. Find the Spot instance and show the message without sending it:
+   ```bash
+   INSTANCE_ID=$(aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:karpenter.sh/nodepool,Values=spot" "Name=instance-state-name,Values=running" --query 'Reservations[0].Instances[0].InstanceId' --output text)
+   scripts/simulate-spot-interruption.sh "$INSTANCE_ID"
+   ```
+2. Send it, and watch the controller:
+   ```bash
+   scripts/simulate-spot-interruption.sh "$INSTANCE_ID" --send
+   kubectl -n kube-system logs deployment/karpenter --since=5m | grep -iE 'interruption|nodeclaim|disrupt'
+   ```
+3. Remove the test workload when you have the evidence, as in the scaling test.
+
+**Verify:**
+- The log shows the interruption message was received for that node, then the NodeClaim deleted. The node was cordoned and drained, and the test pod went to a replacement node (`kubectl get pods -n karpenter-test -o wide`).
+- `aws ec2 describe-instances` shows the old instance terminating (by Karpenter), and `kubectl get nodeclaims` ends with no NodeClaims after cleanup.
+- If `send-message` is denied, stop: the operator needs `sqs:SendMessage` on `petclinic-dev-karpenter`.
+
+**Rollback:**
+- Delete the test namespace and the Spot NodePool. Do not terminate instances directly.
+
+**Real interruption:** a real warning (for example AWS Fault Injection Service with `aws:ec2:send-spot-instance-interruptions`) also exercises the EventBridge rule, but needs an FIS role and experiment template that this repo does not create.
+
+### Karpenter Spot evidence (dev)
+
+| Check | Result |
+|-------|--------|
+| Terraform: format, validate, 10 module tests | Passed locally, 2026-12-18 |
+| Terraform plan | 1 to add (the Spot service-linked role), 0 to change, 0 to destroy; **not applied** |
+| NodePool `spot`: dry runs and configuration checks | Passed locally; **not applied** |
+| EventBridge `spot-interruption` rule against a sample event | Matches (read-only API check); a rebalance event does not match |
+| Scripts against stubbed `aws` and `kubectl` | Passed (start and stop keep working; simulation script refuses non-Spot and non-Karpenter instances) |
+| Live Spot scale-up | **Not run** |
+| Simulated interruption | **Not run** |
+| Real interruption | **Not run** |
+
 ## Not covered yet
 
 These procedures are not documented yet and are added by later stories:

@@ -1,0 +1,51 @@
+# Spot-preferred NodePool for petclinic-dev (PETPLAT-74, ADR-0019). It sits beside the On-Demand
+# NodePool "default" (PETPLAT-73, unchanged) and reuses the EC2NodeClass "default".
+#
+# Weight 100 against the default pool's 0: Karpenter tries this pool first. Inside it, Spot is
+# chosen when it is available and On-Demand is the fallback when it is not. Spot instances count
+# against the separate Spot vCPU quota (8); an On-Demand fallback counts against the On-Demand quota,
+# which has room for one more node.
+#
+# The same taint as "default" keeps application pods off. Only pods that tolerate it can cause or
+# use a node, so the Spot nodes cannot interrupt the application.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: spot
+  labels:
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+spec:
+  weight: 100
+  template:
+    spec:
+      taints:
+        - key: petclinic.io/karpenter
+          value: dedicated
+          effect: NoSchedule
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["arm64"]
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["spot", "on-demand"]
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["t4g.small", "t4g.medium"]
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+  # Two t4g.medium nodes at most. Spot nodes are billed at about half the On-Demand price.
+  limits:
+    cpu: "4"
+    memory: 8Gi
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 30s
