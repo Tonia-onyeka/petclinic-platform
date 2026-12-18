@@ -25,8 +25,9 @@
    - [Rollback test plan (outstanding PETPLAT-54 criterion)](#rollback-test-plan-outstanding-petplat-54-criterion)
 4. [Database initialization](#database-initialization-petplat-24)
 5. [DNS and Ingress](#dns-and-ingress-e-6)
-6. [Karpenter node autoscaling](#karpenter-node-autoscaling-petplat-73)
-7. [Not covered yet](#not-covered-yet)
+6. [AWS Budget alerts](#aws-budget-alerts-petplat-75)
+7. [Karpenter node autoscaling](#karpenter-node-autoscaling-petplat-73)
+8. [Not covered yet](#not-covered-yet)
 
 ## Conventions and prerequisites
 
@@ -718,6 +719,116 @@ curl -sI https://petclinic-dev.tonettech.name.ng/
 ### Teardown
 
 Before stopping for a long period or destroying dev, follow [ADR-0016, Teardown order](adr/0016-dns-delegation-and-alb-record.md#teardown-order). `scripts/stop-env.sh` leaves the ALB running and billed.
+
+## AWS Budget alerts (PETPLAT-75)
+
+One account-wide budget (not per `{env}`): `petclinic-new-account-monthly-budget`, $5 USD a month, credits and refunds excluded. Its full configuration is in the [spec, Budget Alerts](technical-spec.md#budget-alerts).
+
+**This approach does not satisfy the PETPLAT-75 acceptance criterion "Terraform resource for AWS Budget".** The budget stays outside Terraform: do not import it, and do not create a second one.
+
+**Why only notification operations:** `create-notification` sends a notification and its subscribers, not the budget definition. [`UpdateBudget`](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_UpdateBudget.html) sends a whole new definition, so an incomplete one could replace the credit and refund filter or change the $5 limit. Do not run `aws budgets update-budget`, and do not edit the budget in the console, as part of this procedure.
+
+| Target (greater than, % of $5) | Status on 2026-12-17 | Email subscribers |
+|--------------------------------|----------------------|-------------------|
+| Actual 50% | Created and verified | 1 |
+| Actual 80% | Created and verified | 1 |
+| Actual 85% | Existing, verified | 1 |
+| Actual 100% | Existing, verified | 1 |
+| Forecasted 100% | Existing, verified | 1 |
+
+The 50% and 80% notifications were created on 2026-12-17. The $5 monthly budget and its credit and refund exclusions are unchanged. **Email delivery has not been independently confirmed.** Acceptance status, including the unmet Terraform and configurable threshold criteria, is in the [spec, Budget Alerts](technical-spec.md#budget-alerts).
+
+Five targets is the most to plan for: the [AWS Budgets FAQ](https://aws.amazon.com/aws-cost-management/aws-budgets/faqs/) allows five alerts per budget, although the [API reference](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_Notification.html) says ten.
+
+### Procedure: Verify the budget and its alerts
+
+**When:** before and after any alert change, and when an expected alert email did not arrive.
+**Who:** an IAM principal with `budgets:ViewBudget`.
+**Time:** about 2 minutes.
+
+**Steps:**
+
+1. Set the variables (the account ID is read, never typed or committed):
+   ```bash
+   export AWS_PROFILE=<PROFILE>
+   BUDGET_NAME=petclinic-new-account-monthly-budget
+   ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text | tr -d '\r')"
+   ```
+2. Describe the budget:
+   ```bash
+   aws budgets describe-budget --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" \
+     --query 'Budget.{Limit:BudgetLimit,TimeUnit:TimeUnit,Metrics:Metrics,Filter:FilterExpression}'
+   ```
+3. List the notifications:
+   ```bash
+   aws budgets describe-notifications-for-budget --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" --output table
+   ```
+4. List the subscribers of one notification. Change `NotificationType` and `Threshold` to match a row from step 3. The output contains email addresses: do not paste it into tickets, pull requests or logs.
+   ```bash
+   aws budgets describe-subscribers-for-notification --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" \
+     --notification NotificationType=ACTUAL,ComparisonOperator=GREATER_THAN,Threshold=85,ThresholdType=PERCENTAGE
+   ```
+
+Or run `scripts/budget-alerts.sh check`, which does the same without printing addresses and exits with status 1 if a target is missing.
+
+**Verify:**
+
+- Limit `5.0` `USD`, monthly, metric `UnblendedCost`.
+- The filter is `Not` > `RECORD_TYPE` in `Credit`, `Refund`.
+- Each target you expect is listed with at least one subscriber. The CLI does not show whether email arrives: confirm that in the recipient's inbox.
+
+**Rollback:** not needed, these commands are read-only.
+
+### Procedure: Create the missing budget notifications
+
+**When:** a target in the table above is missing. **This changes AWS: get approval first.**
+**Who:** an IAM principal with `budgets:ViewBudget` and `budgets:ModifyBudget`.
+**Time:** about 5 minutes.
+
+If spend is already above a new threshold, expect an alert email soon after it is created.
+
+**Steps:**
+
+1. Set the variables from the verify procedure, and save the current definition outside the repository:
+   ```bash
+   aws budgets describe-budget --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" \
+     --query 'Budget.[BudgetLimit,TimeUnit,TimePeriod,FilterExpression,Metrics]' > ~/budget-before.json
+   ```
+2. Enter the recipient address without saving it in a file or in shell history:
+   ```bash
+   read -r -p "Alert email: " BUDGET_ALERT_EMAIL
+   export BUDGET_ALERT_EMAIL
+   ```
+3. Create the notifications. Either run the script, which creates only what is missing and asks for confirmation:
+   ```bash
+   scripts/budget-alerts.sh add
+   ```
+   or run one command per missing target (here actual 50% and 80%):
+   ```bash
+   for THRESHOLD in 50 80; do
+     aws budgets create-notification --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" \
+       --notification "NotificationType=ACTUAL,ComparisonOperator=GREATER_THAN,Threshold=$THRESHOLD,ThresholdType=PERCENTAGE" \
+       --subscribers "SubscriptionType=EMAIL,Address=$BUDGET_ALERT_EMAIL"
+   done
+   ```
+   For a forecast target use `NotificationType=FORECASTED`.
+
+**Verify:**
+
+1. The definition did not change (no output from `diff`):
+   ```bash
+   aws budgets describe-budget --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" \
+     --query 'Budget.[BudgetLimit,TimeUnit,TimePeriod,FilterExpression,Metrics]' | diff ~/budget-before.json -
+   ```
+2. `scripts/budget-alerts.sh check` reports all five targets present.
+3. Record the new status in the table above and in the [spec](technical-spec.md#budget-alerts).
+
+**Rollback:** delete only the notification you created (its subscribers go with it), then run the verify procedure again:
+
+```bash
+aws budgets delete-notification --account-id "$ACCOUNT_ID" --budget-name "$BUDGET_NAME" \
+  --notification NotificationType=ACTUAL,ComparisonOperator=GREATER_THAN,Threshold=50,ThresholdType=PERCENTAGE
+```
 
 ## Karpenter node autoscaling (PETPLAT-73)
 

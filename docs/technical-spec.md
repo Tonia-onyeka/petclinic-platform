@@ -1138,27 +1138,22 @@ Ownership: the `eks` module creates the OIDC provider and the EBS CSI role (PETP
 
 ## Scaling and Cost
 
-### Monthly Cost Estimate (Free Tier Optimized)
+### Monthly Cost Estimate
 
-This is a learning project. Instance choices maximize AWS free tier eligibility.
+The cost breakdown, scenarios, price sources and optimization recommendations are in [Cost Breakdown](cost.md) (PETPLAT-76). Summary for dev, eu-central-1, list prices before credits, checked 2026-12-18:
 
-| Resource | Dev (~) | Prod (~) | Free Tier |
-|----------|---------|----------|-----------|
-| EKS Control Plane | $73 | $73 | None — unavoidable cost |
-| EC2 Nodes (2x t4g.small) | $0 | $0 | Graviton free trial (750 hrs/mo until Dec 2026) |
-| RDS MySQL (db.t4g.micro) | $0 | $0 | RDS free tier (750 hrs/mo, 12 months) |
-| ALB | $0 | $0 | Free tier (750 hrs/mo, 12 months) |
-| S3 + DynamoDB (state) | $1 | $1 | Mostly free tier |
-| ECR Storage | ~$1 | ~$1 | 500 MB free, then $0.10/GB/month |
-| EBS (PVs — Prometheus, Grafana, Loki) | $2 | $2 | 30 GB gp2 free (12 months) |
-| Route 53 | $1 | $1 | $0.50/zone + queries |
-| Secrets Manager | $1 | $1 | $0.40/secret/month (~3 secrets) |
-| Data Transfer | $1 | $1 | 100 GB/mo free |
-| **Total** | **~$80/mo** | **~$80/mo** | EKS control plane is the main cost |
+| Scenario | Per month |
+|----------|-----------|
+| Dev running 24/7 | about $242 |
+| Dev running 40 h/week, stopped with `scripts/stop-env.sh` the rest of the time | about $136 |
+| Dev stopped all month with `scripts/stop-env.sh` | about $106 |
+| Prod as designed (not deployed): 2 x `t4g.small` | about $181 (about $243 with dev-size nodes) |
 
-> **Students should `terraform destroy` after each session** to minimize EKS control plane charges. At $0.10/hr, running EKS for 10 hours/week = ~$17/month. Target: **entire course under $50 AWS spend.**
-
-No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
+- **Main costs (dev, 24/7):** EKS control plane $73, 3 x `t4g.medium` On-Demand nodes $84, ALB and its public IPv4 addresses $27, control-plane logs about $21.
+- **Still billing when stopped:** the EKS control plane, the ALB and its two public IPv4 addresses, persistent volumes and RDS storage (about $105 a month). The stop script does not remove them.
+- **No NAT Gateway**, by design (nodes are in public subnets; security groups are the perimeter).
+- **Not free tier:** `t4g.medium` nodes and the ALB have no free tier in this account. The earlier table (about $80 a month, two `t4g.small` nodes at $0) no longer applies. Tearing the environment down with Terraform between sessions is the cheapest option; see [Cost Breakdown](cost.md#cost-optimization-recommendations).
+- **Credits:** AWS credits covered all December usage so far, so the net charge was $0.00. The estimate above is gross usage. See [AWS Budget alerts](#budget-alerts) for the $5 budget, which measures gross usage.
 
 ### Spot Instance Configuration (Dev — Optional)
 
@@ -1171,6 +1166,43 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 > **Note:** While the Graviton free trial is active, spot instances provide no cost benefit. This configuration is documented for when the free trial expires or for production use with larger instances.
 
 ### Budget Alerts
+
+#### Existing budget (PETPLAT-75)
+
+One account-wide AWS Budget, not one per environment. It was created outside Terraform and is not managed by it. Checked on 2026-12-17.
+
+| Setting | Value |
+|---------|-------|
+| Name | `petclinic-new-account-monthly-budget` |
+| Type | `COST`, `MONTHLY` |
+| Limit | $5.00 USD |
+| Time period | 2026-11-01 to 2087-06-15 (UTC) |
+| Metric | `UnblendedCost` |
+| Filter | `FilterExpression`: not `RECORD_TYPE` in (`Credit`, `Refund`), so credits and refunds are excluded |
+
+| Notification (greater than, % of limit) | Status on 2026-12-17 | Email subscribers |
+|------------------------------------------|----------------------|-------------------|
+| Actual 50% | Created and verified | 1 |
+| Actual 80% | Created and verified | 1 |
+| Actual 85% | Existing, verified | 1 |
+| Actual 100% | Existing, verified | 1 |
+| Forecasted 100% | Existing, verified | 1 |
+
+The 50% and 80% notifications were created on 2026-12-17 with `create-notification`. The budget was checked before and after: the $5 monthly limit and the credit and refund exclusions are unchanged, as is the rest of its definition, and the three earlier notifications were not modified.
+
+Recipient addresses are held only in AWS Budgets, never in this repository. **Email delivery has not been independently confirmed.** See [runbook, AWS Budget alerts](runbook.md#aws-budget-alerts-petplat-75).
+
+**Why not Terraform:** the budget uses `FilterExpression` and `Metrics`, which the `aws_budgets_budget` resource in AWS provider 5.100.0 does not have. The provider and the Terraform roots are not being changed, and the budget is not imported. Alerts are managed with notification-specific AWS CLI operations instead.
+
+| PETPLAT-75 acceptance criterion | Status |
+|---------------------------------|--------|
+| Terraform resource for AWS Budget | **Not met** |
+| Monthly budget threshold configurable | **Not met** (limit stays $5) |
+| Alert at 50%, 80%, 100% of budget | **Met** (created through the AWS CLI, not Terraform) |
+| Email notification to configurable address | **Met through the AWS CLI** (chosen when a notification is created); delivery not independently confirmed |
+| `terraform validate` passes | Not applicable, no Terraform change |
+
+#### Original design (not implemented)
 
 | Environment | Monthly Budget | Alert at |
 |-------------|---------------|----------|
