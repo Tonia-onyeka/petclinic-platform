@@ -1,0 +1,13 @@
+# PETPLAT-67 (dev): allow rules for tracing. Apply before deny.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: zipkin, namespace: tracing, labels: {app.kubernetes.io/name: zipkin, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: zipkin}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: petclinic-dev}}
+      podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [api-gateway, customers-service, visits-service, vets-service, genai-service]}]}
+    ports: [{port: 9411}]
+  egress: []

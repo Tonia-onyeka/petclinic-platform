@@ -1,0 +1,37 @@
+# PETPLAT-67 (dev): allow rules for external-secrets. Apply before deny.yaml.
+# API server and webhook source addresses are dev control plane IPs: recheck after upgrades.
+apiVersion: v1
+kind: List
+items:
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: controller, namespace: external-secrets, labels: {app.kubernetes.io/name: controller, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: external-secrets}}
+    policyTypes: [Ingress, Egress]
+    ingress: []
+    egress:
+    - &dns
+      to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    # API server only
+    - &api {to: [{ipBlock: {cidr: 172.20.0.1/32}}, {ipBlock: {cidr: 10.0.1.76/32}}, {ipBlock: {cidr: 10.0.2.80/32}}], ports: [{port: 443}]}
+    # Public HTTPS for STS and Secrets Manager (known risk: allows any public host)
+    - {to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/16, 172.20.0.0/16, 169.254.0.0/16]}}], ports: [{port: 443}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: cert-controller, namespace: external-secrets, labels: {app.kubernetes.io/name: cert-controller, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: external-secrets-cert-controller}}
+    policyTypes: [Ingress, Egress]
+    ingress: []
+    egress: [*dns, *api]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: webhook, namespace: external-secrets, labels: {app.kubernetes.io/name: webhook, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: external-secrets-webhook}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [{ipBlock: {cidr: 10.0.1.76/32}}, {ipBlock: {cidr: 10.0.2.80/32}}], ports: [{port: 10250}]}
+    egress: [*dns, *api]

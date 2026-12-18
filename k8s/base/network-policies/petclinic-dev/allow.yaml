@@ -1,0 +1,134 @@
+# PETPLAT-67: allow rules for petclinic-dev. Spec: docs/technical-spec.md#security-controls
+# Apply before deny.yaml. Each policy restricts its pod as soon as it is applied.
+# ALB to api-gateway: 8080 traffic and 9091 health checks. Any source in the ALB subnets matches.
+# The genai-service rules are untested: the service is not deployed.
+apiVersion: v1
+kind: List
+items:
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: api-gateway, namespace: petclinic-dev, labels: {app.kubernetes.io/name: api-gateway, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: api-gateway}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    # Option A: 8080 application traffic, 9091 ALB health checks (open to the whole ALB subnets: known risk)
+    - {from: [{ipBlock: {cidr: 10.0.1.0/24}}, {ipBlock: {cidr: 10.0.2.0/24}}], ports: [{port: 8080}, {port: 9091}]}
+    - from:
+      - &prom {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}, podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}}
+      - &admin {podSelector: {matchLabels: {app.kubernetes.io/name: admin-server}}}
+      ports: [{port: 9091}]
+    egress:
+    - &dns
+      to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - &config {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: config-server}}}], ports: [{port: 8888}]}
+    - &disco {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: discovery-server}}}], ports: [{port: 8761}]}
+    # RDS public subnets. PETPLAT-67 requires this egress for every service.
+    - &rds {to: [{ipBlock: {cidr: 10.0.1.0/24}}, {ipBlock: {cidr: 10.0.2.0/24}}], ports: [{port: 3306}]}
+    - &zipkin {to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: tracing}}, podSelector: {matchLabels: {app.kubernetes.io/name: zipkin}}}], ports: [{port: 9411}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: customers-service}}}], ports: [{port: 8081}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: visits-service}}}], ports: [{port: 8082}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: vets-service}}}], ports: [{port: 8083}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: genai-service}}}], ports: [{port: 8084}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: customers-service, namespace: petclinic-dev, labels: {app.kubernetes.io/name: customers-service, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: customers-service}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [&gw {podSelector: {matchLabels: {app.kubernetes.io/name: api-gateway}}}], ports: [{port: 8081}]}
+    - {from: [*prom, *admin, {podSelector: {matchLabels: {app.kubernetes.io/name: visits-service}}}], ports: [{port: 9091}]}
+    egress:
+    - *dns
+    - *config
+    - *disco
+    - *zipkin
+    - *rds
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: visits-service, namespace: petclinic-dev, labels: {app.kubernetes.io/name: visits-service, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: visits-service}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [*gw], ports: [{port: 8082}]}
+    - {from: [*prom, *admin], ports: [{port: 9091}]}
+    egress:
+    - *dns
+    - *config
+    - *disco
+    - *zipkin
+    - *rds
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: customers-service}}}], ports: [{port: 9091}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: vets-service, namespace: petclinic-dev, labels: {app.kubernetes.io/name: vets-service, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: vets-service}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [*gw], ports: [{port: 8083}]}
+    - {from: [*prom, *admin], ports: [{port: 9091}]}
+    egress: [*dns, *config, *disco, *zipkin, *rds]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: config-server, namespace: petclinic-dev, labels: {app.kubernetes.io/name: config-server, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: config-server}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - from: [{podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [api-gateway, customers-service, visits-service, vets-service, discovery-server, admin-server, genai-service]}]}}]
+      ports: [{port: 8888}]
+    egress:
+    - *dns
+    - *disco
+    - *rds
+    - &internet {to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/16, 172.20.0.0/16, 169.254.0.0/16]}}], ports: [{port: 443}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: discovery-server, namespace: petclinic-dev, labels: {app.kubernetes.io/name: discovery-server, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: discovery-server}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - from: [{podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [api-gateway, customers-service, visits-service, vets-service, config-server, admin-server, genai-service]}]}}]
+      ports: [{port: 8761}]
+    egress: [*dns, *config, *rds]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: admin-server, namespace: petclinic-dev, labels: {app.kubernetes.io/name: admin-server, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: admin-server}}
+    policyTypes: [Ingress, Egress]
+    ingress: []
+    egress:
+    - *dns
+    - *config
+    - *disco
+    - *rds
+    - {to: [*gw], ports: [{port: 9091}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: customers-service}}}], ports: [{port: 9091}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: visits-service}}}], ports: [{port: 9091}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: vets-service}}}], ports: [{port: 9091}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: genai-service}}}], ports: [{port: 9091}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: genai-service, namespace: petclinic-dev, labels: {app.kubernetes.io/name: genai-service, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: genai-service}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [*gw], ports: [{port: 8084}]}
+    - {from: [*admin], ports: [{port: 9091}]}
+    - {from: [*prom], ports: [{port: 9091}]}
+    egress: [*dns, *config, *disco, *zipkin, *rds, *internet]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: rds-check, namespace: petclinic-dev, labels: {app.kubernetes.io/name: rds-check, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {run: rds-check}}
+    policyTypes: [Ingress, Egress]
+    ingress: []
+    egress: [*dns, *rds]

@@ -155,3 +155,41 @@ patches:
                   limits:
                     cpu: 100m
                     memory: 128Mi
+
+  # PETPLAT-67: tighten three upstream NetworkPolicies. Test Argo CD after enforcement is enabled.
+  - target:
+      kind: NetworkPolicy
+      name: argocd-server-network-policy
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value: []
+  - target:
+      kind: NetworkPolicy
+      name: argocd-application-controller-network-policy
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value: []
+  - target:
+      kind: NetworkPolicy
+      name: argocd-repo-server-network-policy
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: argocd-server
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: argocd-application-controller
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: argocd-notifications-controller
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: argocd-applicationset-controller
+            ports:
+              - port: 8081

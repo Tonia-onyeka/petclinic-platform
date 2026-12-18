@@ -1,0 +1,5 @@
+# PETPLAT-67: default deny, ingress and egress. Apply only after allow.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: petclinic-dev, labels: {app.kubernetes.io/name: default-deny, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}

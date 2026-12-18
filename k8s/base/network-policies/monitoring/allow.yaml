@@ -1,0 +1,78 @@
+# PETPLAT-67 (dev): allow rules for monitoring. Apply before deny.yaml.
+# API server addresses are dev control plane IPs: recheck after upgrades.
+# Post-enforcement validation: Loki has no self rule. Check {namespace="petclinic-dev"} returns new
+# log lines and Loki logs no ring or ingester errors. Loki keeps 9093 egress to Alertmanager.
+apiVersion: v1
+kind: List
+items:
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: prometheus, namespace: monitoring, labels: {app.kubernetes.io/name: prometheus, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [&grafana {podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}}], ports: [{port: 9090}]}
+    egress:
+    - &dns
+      to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    # API server only
+    - &api {to: [{ipBlock: {cidr: 172.20.0.1/32}}, {ipBlock: {cidr: 10.0.1.76/32}}, {ipBlock: {cidr: 10.0.2.80/32}}], ports: [{port: 443}]}
+    - {to: [{namespaceSelector: &pc {matchLabels: {kubernetes.io/metadata.name: petclinic-dev}}, podSelector: {matchLabels: {app.kubernetes.io/name: api-gateway}}}], ports: [{port: 9091}]}
+    - {to: [{namespaceSelector: *pc, podSelector: {matchLabels: {app.kubernetes.io/name: customers-service}}}], ports: [{port: 9091}]}
+    - {to: [{namespaceSelector: *pc, podSelector: {matchLabels: {app.kubernetes.io/name: visits-service}}}], ports: [{port: 9091}]}
+    - {to: [{namespaceSelector: *pc, podSelector: {matchLabels: {app.kubernetes.io/name: vets-service}}}], ports: [{port: 9091}]}
+    - {to: [{namespaceSelector: *pc, podSelector: {matchLabels: {app.kubernetes.io/name: genai-service}}}], ports: [{port: 9091}]}
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: kube-state-metrics}}}], ports: [{port: 8080}]}
+    - &toam {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: alertmanager}}}], ports: [{port: 9093}]}
+    # Kubelets only
+    - {to: [{ipBlock: {cidr: 10.0.1.0/24}}, {ipBlock: {cidr: 10.0.2.0/24}}], ports: [{port: 10250}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: grafana, namespace: monitoring, labels: {app.kubernetes.io/name: grafana, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
+    policyTypes: [Ingress, Egress]
+    ingress: []
+    egress:
+    - *dns
+    - {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}}], ports: [{port: 9090}]}
+    - &toloki {to: [{podSelector: {matchLabels: {app.kubernetes.io/name: loki}}}], ports: [{port: 3100}]}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: loki, namespace: monitoring, labels: {app.kubernetes.io/name: loki, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: loki}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [*grafana, {podSelector: {matchLabels: {app.kubernetes.io/name: fluent-bit}}}], ports: [{port: 3100}]}
+    egress: [*dns, *toam]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: fluent-bit, namespace: monitoring, labels: {app.kubernetes.io/name: fluent-bit, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: fluent-bit}}
+    policyTypes: [Ingress, Egress]
+    ingress: []
+    egress: [*dns, *api, *toloki]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: kube-state-metrics, namespace: monitoring, labels: {app.kubernetes.io/name: kube-state-metrics, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: kube-state-metrics}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [{podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}}], ports: [{port: 8080}]}
+    egress: [*dns, *api]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: alertmanager, namespace: monitoring, labels: {app.kubernetes.io/name: alertmanager, app.kubernetes.io/part-of: petclinic, app.kubernetes.io/managed-by: kubectl}}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: alertmanager}}
+    policyTypes: [Ingress, Egress]
+    ingress:
+    - {from: [{podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [prometheus, loki]}]}}], ports: [{port: 9093}]}
+    egress:
+    - *dns
+    - {to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/16, 172.20.0.0/16, 169.254.0.0/16]}}], ports: [{port: 443}]}
