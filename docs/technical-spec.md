@@ -3,6 +3,8 @@
 > **Purpose:** Single source of truth for all infrastructure values. Jira stories reference sections of this document via anchor links. Read the relevant section before implementing any story.
 >
 > **Convention:** Dev environment is built during the course. Prod values are defined here but implementation is a **student assignment** unless noted otherwise.
+>
+> **Current deployment state (2026-12-11):** Dev is deployed through **Argo CD and the Helm chart** (`helm/petclinic-service/` with `helm-values/`), not through the Kustomize overlays. Seven of the eight Dev applications are Synced and Healthy; `genai-service-dev` is OutOfSync / Missing because the `openai-api-key` secret is not configured. Prod Argo CD manifests are prepared but **not applied**, and nothing is deployed to Prod. Kustomize and plain-manifest material in this document is labelled historical design. See [GitOps with ArgoCD](#gitops-with-argocd).
 
 ---
 
@@ -683,6 +685,8 @@ The API Gateway also serves an **AngularJS frontend** (static files: AngularJS 1
 
 ## Kubernetes Manifests
 
+> **Scope:** Namespaces, labels, probes, resources, environment variables, init containers and the SecurityContext below still describe what each service must have; the Helm chart renders them. The plain-manifest file layout under `k8s/base/` and the Kustomize overlays are historical design (Dev is deployed with Argo CD and Helm; see [GitOps with ArgoCD](#gitops-with-argocd)).
+
 ### Namespaces
 
 | Namespace | Environment | PSA Labels |
@@ -783,6 +787,8 @@ containers:
 
 ### Manifest File Structure
 
+> Describes the plain-manifest layout under `k8s/base/`, the original Kustomize design (historical for Dev). The Helm chart renders the equivalent resources from `helm/petclinic-service/templates/`.
+
 Each service directory contains:
 
 | File | Content |
@@ -796,15 +802,17 @@ Each service directory contains:
 
 ## Kubernetes Overlays
 
-### Dev Overlay (`k8s/overlays/dev/`)
+> **Status:** Dev is **not** deployed from these Kustomize overlays. It is deployed and managed through Argo CD from the Helm chart (see [GitOps with ArgoCD](#gitops-with-argocd)); seven of the eight Dev applications are Synced and Healthy, and `genai-service-dev` is OutOfSync / Missing because the `openai-api-key` secret is not configured. The overlay sections below are the **original design, retained as historical reference**; the current per-environment values are in `helm-values/dev.yaml` and `helm-values/prod.yaml` (see [Helm Values Structure](#helm-values-structure-replaces-kustomize-overlays)). Prod manifests are prepared but not applied, and nothing is deployed to Prod.
+
+### Dev Overlay (`k8s/overlays/dev/`) (historical design)
 
 | Parameter | Value |
 |-----------|-------|
 | Namespace | `petclinic-dev` |
 | Replicas (all services) | 1 |
-| Image Tag | Commit SHA (CI updates `helm-values/{service}.yaml`, ArgoCD deploys) |
+| Image Tag | Commit SHA, as designed for the overlay. In the current Helm setup the tag is `image.tag` in `helm-values/{service}.yaml` |
 
-### Prod Overlay (`k8s/overlays/prod/`)
+### Prod Overlay (`k8s/overlays/prod/`) (design, not deployed)
 
 | Service | Replicas | Notes |
 |---------|----------|-------|
@@ -897,7 +905,7 @@ Common steps are extracted into two reusable components, one per repository:
 - GitHub supports reusable workflows only directly in `.github/workflows/`. Subdirectories such as `reusable/` are not supported, so `update-tags.yml` sits next to its caller.
 - ECR login cannot be a reusable workflow. A reusable workflow runs as a separate job, so its Docker login would not be available to the build and push steps of the build job. A composite action runs as a step of the same job, so it can be shared.
 
-**Status:** the structure is written and checked statically only (YAML parsing, shell syntax, the tag-update logic compared with the version before the split). It has not run on GitHub, and whether the repository's action allowlist accepts the local composite action and the local reusable workflow is unverified. The backlog entry keeps its original wording.
+**Status (historical, as recorded when the split was written; current status not re-verified here):** at that time the structure was written and checked statically only (YAML parsing, shell syntax, the tag-update logic compared with the version before the split), it had not run on GitHub, and whether the repository's action allowlist accepts the local composite action and the local reusable workflow is unverified. The backlog entry keeps its original wording.
 
 ### OIDC Federation (No Long-Lived Credentials)
 
@@ -960,7 +968,7 @@ git commit -m "ci: update image tags to ${SHA} (${SERVICES})"
 git push
 ```
 
-> **Implementation status:** The snippet above illustrates the mechanism. The implemented workflow differs (`strenv(TAG)` instead of shell interpolation, payload validation, post-edit checks, a commit through the GitHub Git Data API) and its end-to-end behaviour is unverified. See [Image Tag Update Mechanism (PETPLAT-87)](./dev-deployment-readiness.md#image-tag-update-mechanism-petplat-87).
+> **Implementation status:** The snippet above illustrates the mechanism. The implemented workflow differs (`strenv(TAG)` instead of shell interpolation, payload validation, post-edit checks, a commit through the GitHub Git Data API) and the CI dispatch half of its end-to-end behaviour is not covered by the PETPLAT-116 test (which used manual tag commits; see [Verification (PETPLAT-116)](#verification-petplat-116)). See [Image Tag Update Mechanism (PETPLAT-87)](./dev-deployment-readiness.md#image-tag-update-mechanism-petplat-87).
 
 ---
 
@@ -1230,7 +1238,7 @@ scripts/build-push.sh --app-dir ../spring-petclinic-microservices --tag "$(git -
 | Workflow | Used for | Image build |
 |----------|----------|-------------|
 | Manual (`scripts/build-push.sh`) | First-time and ad hoc pushes (PETPLAT-85) | `docker buildx` per service, tag = application commit short SHA |
-| CI (`build-push.yml`, see [CI/CD Pipeline](#cicd-pipeline)) | Subsequent builds, as designed (workflow not implemented yet) | `docker buildx` with QEMU on x86 runners, tag = `${GITHUB_SHA::7}` |
+| CI (`build-push.yml`, see [CI/CD Pipeline](#cicd-pipeline)) | Subsequent builds, as designed (see [CI/CD Pipeline](#cicd-pipeline) for the workflow status) | `docker buildx` with QEMU on x86 runners, tag = `${GITHUB_SHA::7}` |
 
 > **Important:** EKS nodes are ARM64 (Graviton). All Docker images MUST be built for `linux/arm64`. The base image `eclipse-temurin:17` supports multi-arch. Local builds on Apple Silicon (M1/M2/M3) produce ARM images natively. CI/CD builds on x86 GitHub Actions runners require `docker buildx` with QEMU emulation (see [CI/CD Pipeline](#cicd-pipeline)).
 
@@ -1548,7 +1556,7 @@ helm upgrade --install customers-service helm/petclinic-service/ \
   --set image.tag=${SHA}
 ```
 
-ArgoCD automates this — see [GitOps with ArgoCD](#gitops-with-argocd).
+This manual command is untested (see [helm-guide.md](helm-guide.md#3-deploy-a-service-manually-documented-untested)). Dev is deployed by Argo CD, not by running it: see [GitOps with ArgoCD](#gitops-with-argocd).
 
 ---
 
@@ -1564,7 +1572,7 @@ ArgoCD handles all deployments (CD). GitHub Actions is CI-only (build, push, com
 |-----------|-------|
 | Namespace | `argocd` |
 | Installation | `kubectl apply -n argocd -f k8s/argocd/install/` |
-| Version | Latest stable (pinned in install manifests) |
+| Version | v3.6.4 (pinned in the install manifests; installed on the Dev cluster, see [argocd.md](argocd.md)) |
 | Access | `kubectl port-forward svc/argocd-server -n argocd 8443:443` |
 | Admin password | Auto-generated, stored in `argocd-initial-admin-secret` |
 
@@ -1617,10 +1625,10 @@ spec:
 
 ### Sync Policies
 
-| Environment | Auto-Sync | Prune | Self-Heal | Manual Approval |
-|-------------|-----------|-------|-----------|-----------------|
-| Dev | Yes | Yes | Yes | No |
-| Prod | No | No | No | Yes (via ArgoCD UI/CLI) |
+| Environment | Auto-Sync | Prune | Self-Heal | Manual Approval | Current status |
+|-------------|-----------|-------|-----------|-----------------|----------------|
+| Dev | Yes | Yes | Yes | No | **Deployed and managed by Argo CD.** Seven of eight applications Synced and Healthy. `genai-service-dev` is OutOfSync / Missing (`openai-api-key` secret not configured) |
+| Prod | No | No | No | Yes (via ArgoCD UI/CLI) | **Manifests prepared (PETPLAT-114), not applied, not deployed.** PETPLAT-116 did not test Prod |
 
 ### GitOps Flow
 
@@ -1631,6 +1639,33 @@ Developer pushes code → GitHub Actions builds + pushes ARM64 images to ECR
       → Dev: auto-syncs immediately
       → Prod: queues sync, requires manual approval in ArgoCD UI
 ```
+
+### Epic 17 status
+
+| Ticket | Scope | Status |
+|--------|-------|--------|
+| PETPLAT-112 | Argo CD installation and setup | Completed |
+| PETPLAT-113 | Dev GitOps configuration (Dev Applications, auto-sync with prune and self-heal) | Completed |
+| PETPLAT-114 | Production GitOps configuration (manual-sync Applications) | Completed as prepared manifests only: not applied, nothing deployed to Prod |
+| PETPLAT-115 | Argo CD RBAC | Completed |
+| PETPLAT-116 | End-to-end Dev GitOps test | Completed (below). Dev only |
+
+### Verification (PETPLAT-116)
+
+PETPLAT-116 tested a **manually committed** image-tag change for `admin-server` in Dev: the Argo CD auto-sync deployment, health verification and rollback all completed successfully. It was not a Production deployment or rollback, `genai-service` was excluded, and it did **not** validate the CI image-update workflow. Details: [dev-deployment-readiness.md](dev-deployment-readiness.md#end-to-end-gitops-test-petplat-116).
+
+| Step | Commit | Result |
+|------|--------|--------|
+| Deploy `e8b747a` to `ad6ed36` | `70aa1b3` | Helm render and lint passed. Argo CD auto-synced; the Deployment ran `ad6ed36` and the pod was `1/1 Running` |
+| Rollback to `e8b747a` | `4c747cf` | Argo CD synced the rollback (Synced and Healthy); the Deployment returned to `e8b747a` and the replacement pod was `1/1 Running` |
+| Cleanup of temporary override | `4f8bd4c` | Temporary `helm-values/admin-server-dev.yaml` removed. Application restored to `helm-values/admin-server.yaml` and `helm-values/dev.yaml`, and the user manually applied the restored manifest to the live cluster. Pushed. Final image `e8b747a` |
+
+- **Manual apply of the Application:** the live Application required a manual `kubectl apply` after its Git manifest changed.
+- **Manual commits, not CI:** the image tag was changed by manual commits, so this test does not validate the CI image-tag update workflow.
+- **Functional checks completed:** Config Server communication in logs, Eureka HTTP 200 with Admin Server UP, port 9090, and the PetClinic homepage (Owners, Vets, Visits) verified in a browser.
+- **Final status:** seven Dev applications (`admin-server`, `api-gateway`, `config-server`, `customers-service`, `discovery-server`, `vets-service`, `visits-service`, each `-dev`) Synced and Healthy.
+- **Known exception:** `genai-service-dev` is OutOfSync / Missing because the `openai-api-key` Kubernetes secret is not configured. That secret was not created as part of this test, and GenAI was not deployed. Not all eight Dev applications are healthy.
+- The Dev-only zero-surge `strategy` (`maxSurge: 0`, `maxUnavailable: 1`) in `helm-values/dev.yaml` remains in place.
 
 ---
 

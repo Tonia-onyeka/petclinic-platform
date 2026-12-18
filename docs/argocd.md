@@ -43,7 +43,7 @@ Jira: PETPLAT-114. Status as of 2026-12-10.
 3. **Images.** Create the Production ECR repositories (`petclinic-prod/{service}`) and define an image-promotion strategy from Dev to Production. ECR tags are immutable and commit-SHA based.
 4. **Secrets and credentials.** Provision the Production secrets in AWS Secrets Manager and the External Secrets Operator, ClusterSecretStore and ExternalSecrets for the Production cluster. The Terraform plan covers only the AWS side (the secrets and the IAM role), not the in-cluster Operator. The OpenAI secret is created without a value, so a value must be written for genai-service.
 5. **AWS constraints.**
-   - **vCPU quota:** the account's On-Demand Standard vCPU quota is 8. Dev uses 6 (three `t4g.small`), and the two Production nodes need 4 more, so the Production node group would exceed the quota. Request an increase or free capacity first.
+   - **vCPU quota:** the account's On-Demand Standard vCPU quota is 8. Dev uses 6 (three `t4g.medium`), and the two Production nodes need 4 more, so the Production node group would exceed the quota. Request an increase or free capacity first.
    - **RDS backup retention:** Production asks for 30 days, but this account's Free Plan rejected 7 days in Dev, which is capped at 1. Lower the Production value or upgrade the plan before applying.
 6. **MySQL engine version.** The Production plan uses the module default `8.0`, whose standard support ended 2026-07-31. Dev uses `8.4`. Align Production with the intended supported version (`8.4`) and regenerate the Terraform plan.
 
@@ -118,7 +118,7 @@ kubectl kustomize k8s/argocd/install > /tmp/argocd-rendered.yaml
 kubectl --context "$CTX" apply --server-side -k k8s/argocd/install
 ```
 
-Check the node capacity first with `kubectl --context "$CTX" describe nodes`. The four pods need about 300m CPU and 704Mi memory in total. The three t4g.small nodes have about 1.36Gi allocatable memory each and 11 pod slots each.
+Check the node capacity first with `kubectl --context "$CTX" describe nodes`. The four pods need about 300m CPU and 704Mi memory in total. The three t4g.medium nodes have about 3.2Gi allocatable memory each and 17 pod slots each.
 
 The RBAC and developer-account ConfigMaps (`k8s/argocd/argocd-rbac-cm.yaml` and `argocd-cm.yaml`) are applied separately, with their own field manager. See [Access control (RBAC)](#access-control-rbac).
 
@@ -319,7 +319,7 @@ Dev auto-syncs. Prod needs a manual `argocd app sync`. See the [runbook](runbook
 ## Troubleshooting
 
 - **`kubectl` times out.** Your public IP is not in the EKS allowlist. See ADR-0014.
-- **A pod stays `Pending`.** Run `kubectl -n argocd describe pod <pod>`. The usual cause is no node with enough free memory or pod slots. Check `kubectl describe nodes` for requested memory (above about 90% a node can go NotReady) and pod slots (11 per node).
+- **A pod stays `Pending`.** Run `kubectl -n argocd describe pod <pod>`. The usual cause is no node with enough free memory or pod slots. Check `kubectl describe nodes` for requested memory (above about 90% a node can go NotReady) and pod slots (17 per node).
 - **A patch did not apply.** `kubectl kustomize k8s/argocd/install` fails when a patch target is missing. Check the workload and container names against `install.yaml`.
 - **`argocd login` rejects the certificate.** Add `--insecure`, or `--grpc-web` if the port-forward drops long connections.
 - **The `argocd-initial-admin-secret` is missing.** It was deleted after the password was changed. Reset the password through `argocd-secret` as described in the upstream documentation.

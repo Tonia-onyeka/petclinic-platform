@@ -1,6 +1,6 @@
 # Helm Deployment Guide
 
-**Last Updated:** 2026-12-06
+**Last Updated:** 2026-12-11
 **Purpose:** How the generic `petclinic-service` Helm chart, its values files and the validation script work, and how to deploy, extend and change the 8 Petclinic services with them. Covers PETPLAT-111.
 
 ## Status at a glance
@@ -8,13 +8,15 @@
 | Item | State |
 |------|-------|
 | Chart, 8 service values files, `dev.yaml`, `prod.yaml`, `scripts/validate-helm.sh` | **Implemented** |
-| Dev: all 8 services, `helm lint`, `helm template`, assertions and `kubectl apply --dry-run=client` | **Validated**: 8 of 8 passed, 260 assertions, 0 failures, exit code 0. Lint, template and assertions first passed on 2026-12-04. Re-run on 2026-12-06 with `--kube-dry-run`, which also passed the client-side dry-run. The dry-run only checks the rendered manifests: nothing was applied or deployed |
-| Prod: all 8 services | **Partly validated**: 5 passed (config-server, discovery-server, api-gateway, genai-service, admin-server). 3 **failed** (customers-service, visits-service, vets-service) because of `REPLACE_WITH_PROD_RDS_ENDPOINT` |
+| Dev: all 8 services, `helm lint`, `helm template`, assertions and `kubectl apply --dry-run=client` | **Validated** (historical result, 2026-12-04 and 2026-12-06): 8 of 8 passed, 260 assertions, 0 failures, exit code 0. The 2026-12-06 re-run with `--kube-dry-run` also passed the client-side dry-run, which only checks the rendered manifests and applies nothing. This is a validation result, not a deployment record: see the Argo CD rows below for the deployed state |
+| Prod: all 8 services | **Partly validated** (historical result, 2026-12-04): 5 passed (config-server, discovery-server, api-gateway, genai-service, admin-server). 3 **failed** (customers-service, visits-service, vets-service) because of `REPLACE_WITH_PROD_RDS_ENDPOINT` |
 | `kubectl apply --dry-run=client` on the rendered output | **Dev: passed**, 8 of 8 (2026-12-06, opt-in `--kube-dry-run`). **Prod: not run** (outstanding; Prod still fails to render for 3 services, see section 8) |
-| Manual `helm upgrade --install` | **Documented, untested.** No Helm release from this chart is recorded in the available project documentation (see `docs/dev-deployment-readiness.md`, 2026-11-27) |
-| ArgoCD installation, Application manifests, CI that updates image tags | **Planned, not implemented.** None exist in this repository |
+| Manual `helm upgrade --install` | **Documented, untested.** Dev is not deployed this way: Argo CD renders the chart (section 6) |
+| Dev deployment through Argo CD | **Deployed.** Seven of the eight Dev applications are Synced and Healthy. `genai-service-dev` is OutOfSync / Missing because the `openai-api-key` Kubernetes secret is not configured (known exception), so not all eight are healthy. The `admin-server` deployment and rollback test (PETPLAT-116) passed: [results](dev-deployment-readiness.md#end-to-end-gitops-test-petplat-116) |
+| Prod Argo CD Applications | **Manifests prepared, not applied, not deployed** (manual sync only; see [argocd.md](argocd.md)) |
+| CI that updates image tags | **Implemented in the repository** (`update-image-tags.yml`, `update-tags.yml`). Its end-to-end behaviour is tracked in [dev-deployment-readiness.md](dev-deployment-readiness.md#verification-status-petplat-87) and was **not validated by PETPLAT-116**, which used manual tag commits |
 
-Legend used in this guide: **Implemented** = files exist in the repository. **Locally validated** = checked with `helm lint`, `helm template` and the validation script, with no cluster involved. The optional `--kube-dry-run` check contacts the cluster API for discovery but creates and changes nothing. **Deployed** = running in a cluster (no deployment from this chart is recorded in the available project documentation). **Planned** = does not exist yet.
+Legend used in this guide: **Implemented** = files exist in the repository. **Locally validated** = checked with `helm lint`, `helm template` and the validation script, with no cluster involved. The optional `--kube-dry-run` check contacts the cluster API for discovery but creates and changes nothing. **Deployed** = running in a cluster (Dev only; nothing from this chart is deployed in Prod).
 
 ## Table of Contents
 
@@ -23,7 +25,7 @@ Legend used in this guide: **Implemented** = files exist in the repository. **Lo
 3. [Deploy a service manually (documented, untested)](#3-deploy-a-service-manually-documented-untested)
 4. [Add a new service](#4-add-a-new-service)
 5. [Change resources, replicas, environment variables, probes, HPA and PDB](#5-change-resources-replicas-environment-variables-probes-hpa-and-pdb)
-6. [ArgoCD integration (planned)](#6-argocd-integration-planned)
+6. [ArgoCD integration](#6-argocd-integration)
 7. [Validate with `scripts/validate-helm.sh`](#7-validate-with-scriptsvalidate-helmsh)
 8. [Current limitations and PETPLAT-110 status](#8-current-limitations-and-petplat-110-status)
 
@@ -57,7 +59,7 @@ helm/petclinic-service/
 
 Every resource gets the `app.kubernetes.io/name`, `part-of=petclinic`, `managed-by` (`.Release.Service`, which is `Helm`) and `component` labels, plus `helm.sh/chart`. The chart has **no Ingress template**: the dev Ingress is a separate manifest in `k8s/base/ingress/`.
 
-Naming: `fullnameOverride` in each service file sets the name of every resource and the Service DNS name (for example `config-server`). It is deliberately not derived from the release name, because pods reach each other by Service name and ArgoCD would name releases `{service}-{env}`.
+Naming: `fullnameOverride` in each service file sets the name of every resource and the Service DNS name (for example `config-server`). It is deliberately not derived from the release name, because pods reach each other by Service name and ArgoCD names releases `{service}-{env}`.
 
 Setting `enabled: false` renders nothing for that service.
 
@@ -105,7 +107,7 @@ Both environment files use this: `dev.yaml` sets the database URL for customers,
 
 ### Image tags and secrets
 
-- **Tags:** `image.tag` is intentionally empty in the chart defaults, so rendering fails until a tag is set. Use a commit SHA (7 characters). **Never use `latest`.** Today the tag is written by hand in `helm-values/{service}.yaml`; CI is meant to write it later (see [section 6](#6-argocd-integration-planned)).
+- **Tags:** `image.tag` is intentionally empty in the chart defaults, so rendering fails until a tag is set. Use a commit SHA (7 characters). **Never use `latest`.** The tag is written either by a manual commit to `helm-values/{service}.yaml` (as in PETPLAT-116) or by the CI tag-update workflow (see [section 6](#6-argocd-integration)).
 - **Secrets:** Helm values never contain secret values. A secret is **referenced** by name as an environment variable read from an existing Kubernetes Secret:
 
   ```yaml
@@ -119,7 +121,7 @@ Both environment files use this: `dev.yaml` sets the database URL for customers,
 
 ## 3. Deploy a service manually (documented, untested)
 
-> **Not tested.** No Helm release from this chart is recorded in the available project documentation, and these commands are not recorded as having been run against a cluster. The chart is validated only by `helm lint` and `helm template` (section 7). Prod cannot be deployed yet (section 8). In normal operation ArgoCD is meant to do this ([section 6](#6-argocd-integration-planned)).
+> **Not tested.** These manual commands are not recorded as having been run against a cluster, and the chart's own validation is `helm lint` and `helm template` (section 7). Prod cannot be deployed yet (section 8). Dev is deployed by Argo CD ([section 6](#6-argocd-integration)), whose Dev Applications use auto-sync with prune and self-heal, so change Dev through Git rather than with manual `helm` commands.
 
 Prerequisites (each is outside this chart):
 - The namespace exists (`petclinic-dev` or `petclinic-prod`, defined in `k8s/base/namespaces.yaml`).
@@ -145,7 +147,7 @@ helm upgrade --install customers-service-dev helm/petclinic-service/ \
   -f helm-values/dev.yaml
 ```
 
-- Release name `{service}-{env}` matches what ArgoCD would use. The resource names do not depend on it (`fullnameOverride`).
+- Release name `{service}-{env}` matches what ArgoCD uses. The resource names do not depend on it (`fullnameOverride`).
 - `-n` is required: the templates use `.Release.Namespace`, and the values files do not set a namespace.
 - To try another image without editing a file you can add `--set image.tag=<sha>`. Prefer committing the tag to `helm-values/{service}.yaml` so Git stays the source of truth.
 - Deploy in startup order: config-server, then discovery-server, then the rest. The init containers also wait for their dependencies.
@@ -171,7 +173,7 @@ helm -n petclinic-dev rollback customers-service-dev <revision>
 3. **Create the ECR repository** `petclinic-{env}/<new-service>` and push an image. The repositories are created by the Terraform ECR module from a list of service names.
 4. **Teach the validation script about it.** `scripts/validate-helm.sh` has a fixed list of services and hard-coded expectations (port, init containers, replicas, ConfigMap keys, HPA, PDB). Add the new service there, otherwise it is not validated.
 5. **Validate** with `bash scripts/validate-helm.sh --env dev --service <new-service>`, then the same for `prod`.
-6. **Add the ArgoCD Applications** (planned). Not implemented: there are no Application manifests in this repository yet. The intended design is one Application per service per environment, stored under `k8s/argocd/applications/{dev,prod}/`. A planned, untested sketch is in [section 6](#planned-application-example-untested-not-part-of-this-repository).
+6. **Add the ArgoCD Applications:** one Application per service per environment, stored under `k8s/argocd/applications/{dev,prod}/` (shape in [section 6](#application-manifest-shape)). Committing a new or changed Application manifest to Git is not enough on its own: in PETPLAT-116 the live Application required a manual `kubectl apply` after its Git manifest changed.
 
 ## 5. Change resources, replicas, environment variables, probes, HPA and PDB
 
@@ -195,62 +197,70 @@ Rules and traps:
 - **Lists replace, maps merge.** To add one init container you must repeat the existing ones.
 - **A top-level key in `{env}.yaml` beats the service file for every service**, which can silently undo a per-service setting. Use `serviceOverrides` for a single service.
 - **Probe paths: config-server is a special case.** The chart defaults are `/actuator/health` for startup, `/actuator/health/readiness` for readiness and `/actuator/health/liveness` for liveness. `helm-values/config-server.yaml` overrides readiness and liveness to `/actuator/health`, because (as its comments explain) the Config Server image has no Actuator, `/actuator/health` is answered by the config endpoint, and the `/readiness` and `/liveness` sub-paths return 404. **Do not copy this override to other services.** Pointing another service's readiness and liveness probes at the generic `/actuator/health` weakens the check (it no longer separates "ready" from "alive"), and copying the file wholesale as a template carries the override along. For a new service, start from a file of a service that uses the default paths, and change a probe path only when you have confirmed the service needs it.
-- HPA needs Metrics Server on the cluster. This repository contains no Metrics Server installation, and the live cluster state has not been checked, so treat its presence as unknown. Without Metrics Server the HPAs render but cannot scale.
+- HPA needs Metrics Server on the cluster. Terraform manages it as the `metrics-server` EKS add-on, version `v0.9.1-eksbuild.4` (PETPLAT-72, `terraform/modules/eks/`). It was applied to `petclinic-dev` on 2026-12-17 and verified: add-on `ACTIVE`, Deployment 2/2 replicas ready, Metrics API available, `kubectl top nodes` and `kubectl top pods -A` working. It is not yet applied to prod. Without Metrics Server the HPAs render but cannot scale.
 - Changing a ConfigMap value changes the `checksum/config` annotation and rolls the pods on the next sync or upgrade.
 - `scripts/validate-helm.sh` encodes the expected configuration (see section 7). A deliberate change to ports, replicas, HPA, PDB, probes, init containers or ConfigMap keys makes the script fail until you update its expectations in the same change.
 
-## 6. ArgoCD integration (planned)
+## 6. ArgoCD integration
 
-> **Planned, not implemented.** ArgoCD is **not installed or configured** by anything in this repository. There is no `k8s/argocd/` directory, no Application manifest and no GitHub Actions workflow (there is no `.github/` directory). Everything below is the intended design, taken from the project conventions, and none of it has been built or tested.
+Argo CD (v3.6.4) is installed on the Dev cluster and manages the Dev applications. Epic 17 is complete for Dev: installation (PETPLAT-112), Dev Applications (PETPLAT-113), RBAC (PETPLAT-115) and the end-to-end test (PETPLAT-116). The Prod configuration (PETPLAT-114) is complete as prepared manifests only. Install, access and RBAC are in [argocd.md](argocd.md).
 
-Intended design:
-- **CI builds, ArgoCD deploys.** CI (planned, GitHub Actions) builds and pushes `linux/arm64` images to ECR and commits the new tag to `helm-values/{service}.yaml`. ArgoCD (planned) detects the Git change and syncs. CI never runs `kubectl apply`.
-- **Applications:** one per service per environment (16 in total), named `{service}-{env}`, stored under `k8s/argocd/applications/{dev,prod}/`.
-- **Values order:** each Application would use this chart with `helm-values/{service}.yaml` first and `helm-values/{env}.yaml` second, the same order as section 2, plus the destination namespace `petclinic-dev` or `petclinic-prod`.
-- **Sync policy:** Dev auto-sync (prune and self-heal). Prod manual sync, approved in ArgoCD.
-- **Release names** `{service}-{env}` are why `fullnameOverride` exists: resource names must not follow the release name.
+| | Dev | Prod |
+|---|-----|------|
+| Application manifests | `k8s/argocd/applications/dev/`, 8 files (PETPLAT-113) | `k8s/argocd/applications/prod/`, 8 files (PETPLAT-114) |
+| Sync policy | Automated, with prune and self-heal: a Git change to the chart or values files deploys to `petclinic-dev` | No `automated` block: manual sync only (`argocd app sync {service}-prod` or the UI) |
+| State | **Implemented and deployed.** Seven of the eight applications are Synced and Healthy. `genai-service-dev` is OutOfSync / Missing because the `openai-api-key` Kubernetes secret is not configured, so not all eight are healthy | **Prepared, not applied.** The Applications are not registered in the cluster and nothing is deployed to Prod |
 
-What exists today instead:
-- Dev tags and the Dev database URL are set by hand in the values files.
-- The chart renders correctly (section 7), but no Application or release uses it yet.
-- Before ArgoCD can deploy this chart, the items in section 8 must be finished.
+Also in `k8s/argocd/`: `install/` (`install.yaml`, `kustomization.yaml`, `namespace.yaml`) and the configuration files `argocd-cm.yaml` and `argocd-rbac-cm.yaml`.
 
-### Planned Application example (untested, not part of this repository)
+How the Applications use this chart:
+- One Application per service per environment (16 files in total), named `{service}-{env}`, which is also the release name and is why `fullnameOverride` exists: resource names must not follow the release name.
+- Each Application uses this chart with `helm-values/{service}.yaml` first and `helm-values/{env}.yaml` second (the order in section 2), and deploys to `petclinic-dev` or `petclinic-prod`.
+- `helm-values/dev.yaml` sets the Dev-only rollout `strategy`: `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1`.
 
-> **Planned and untested.** No Application manifest exists in this repository, ArgoCD is not installed, and this example has **not** been applied or validated against any ArgoCD instance. It is a sketch of the intended shape only. The ArgoCD documentation describes `helm.valueFiles` as taking paths relative to the chart directory for values files in the same Git repository, which is why the paths below climb out of `helm/petclinic-service/`. Check the field names against the ArgoCD version you install, and replace the placeholders.
+**Image tags.** CI is designed to build and push images and commit the new tag to `helm-values/{service}.yaml`; Argo CD then syncs it, and CI never runs `kubectl apply`. The CI workflow is described in [dev-deployment-readiness.md](dev-deployment-readiness.md#image-tag-update-mechanism-petplat-87), with its own verification status. PETPLAT-116 changed the `admin-server` tag with manual commits and verified the Argo CD auto-sync deployment and rollback in Dev ([results](dev-deployment-readiness.md#end-to-end-gitops-test-petplat-116)). It did not test Prod and did not validate the CI workflow.
+
+### Application manifest shape
+
+This is `k8s/argocd/applications/dev/customers-service.yaml` as it exists in the repository, with the repository URL replaced by a placeholder (the real file holds the platform repository's GitHub URL). `helm.valueFiles` paths are relative to the chart directory, which is why they climb out of `helm/petclinic-service/`.
 
 ```yaml
-# PLANNED, UNTESTED. Would live at k8s/argocd/applications/dev/customers-service.yaml
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: customers-service-dev        # {service}-{env}
+  name: customers-service-dev
   namespace: argocd
+  labels:
+    app.kubernetes.io/name: customers-service-dev
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+    environment: dev
 spec:
   project: default
   source:
     repoURL: <platform-repository-url>
     targetRevision: main
-    path: helm/petclinic-service
+    path: helm/petclinic-service/
     helm:
-      valueFiles:                    # same order as section 2: service file, then environment file
+      valueFiles:
         - ../../helm-values/customers-service.yaml
         - ../../helm-values/dev.yaml
   destination:
     server: https://kubernetes.default.svc
     namespace: petclinic-dev
-  syncPolicy:                        # Dev: automated. For Prod, omit `automated` so a sync is manual
+  syncPolicy:
     automated:
       prune: true
       selfHeal: true
 ```
 
-For Prod the same shape would use `customers-service-prod`, `../../helm-values/prod.yaml`, namespace `petclinic-prod` and no `automated` block. Adding a new service would mean adding one such file per environment. Until ArgoCD exists, this step cannot be completed or verified, so the "add an ArgoCD Application" criterion remains pending.
+The Prod manifest (`applications/prod/customers-service.yaml`, prepared, not applied) differs in the name (`customers-service-prod`), the `environment: prod` label, the second value file (`../../helm-values/prod.yaml`), the namespace (`petclinic-prod`) and in having **no `syncPolicy.automated` block**. A Prod sync is therefore manual (`argocd app sync customers-service-prod` or the UI). Adding a new service means adding one such file per environment. In PETPLAT-116 the live Application required a manual `kubectl apply` after its Git manifest changed.
 
-Planned tag-update step (not implemented), shown for reference:
+The tag-update step that the CI workflow runs (`update-tags.yml`) is:
 
 ```bash
-yq -i ".image.tag = \"${SHA}\"" helm-values/${service}.yaml
+yq -i '.image.tag = strenv(TAG)' helm-values/${service}.yaml
 ```
 
 ## 7. Validate with `scripts/validate-helm.sh`
@@ -305,9 +315,9 @@ Note: the assertions are text-based checks on Helm's output, not full YAML valid
 
 ## 8. Current limitations and PETPLAT-110 status
 
-PETPLAT-111 depends on PETPLAT-110 (Helm template validation). PETPLAT-110 is **not complete**: Dev validation passed (2026-12-06), Prod validation is outstanding.
+PETPLAT-111 depends on PETPLAT-110 (Helm template validation). PETPLAT-110 is **not complete**: Dev validation passed (2026-12-06), Prod validation is outstanding. The table records those validation results (historical, as of 2026-12-04 to 2026-12-06; Prod was not re-run since). It is separate from the deployment state in section 6.
 
-| PETPLAT-110 criterion | Status |
+| PETPLAT-110 criterion | Status (historical) |
 |-----------------------|--------|
 | `helm lint helm/petclinic-service/` passes | Done (run by the script for every service) |
 | `helm template` valid for 8 services with Dev values | **Done**: 8 of 8 passed, 260 assertions, 0 failures, exit code 0 (first run 2026-12-04, re-run 2026-12-06) |
@@ -316,14 +326,15 @@ PETPLAT-111 depends on PETPLAT-110 (Helm template validation). PETPLAT-110 is **
 | Rendered output matches expected | Met for the 8 Dev services and the 5 passing Prod services |
 | `scripts/validate-helm.sh` exists | Done |
 
-Dev client dry-run (2026-12-06): `bash scripts/validate-helm.sh --env dev --kube-dry-run`, run against the `petclinic-dev` EKS cluster with a temporary kubeconfig. All 8 Dev services passed Helm lint, template rendering, assertions (260 in total, 0 failures) and `kubectl apply --dry-run=client`. Only client-side dry-run was used. The cluster API was contacted for discovery, and no resource was created, changed or deployed, so this result says nothing about the state of the running Dev workloads.
+Dev client dry-run (historical, 2026-12-06): `bash scripts/validate-helm.sh --env dev --kube-dry-run`, run against the `petclinic-dev` EKS cluster with a temporary kubeconfig. All 8 Dev services passed Helm lint, template rendering, assertions (260 in total, 0 failures) and `kubectl apply --dry-run=client`. Only client-side dry-run was used. The cluster API was contacted for discovery, and no resource was created, changed or deployed, so this result says nothing about the state of the running Dev workloads. For the deployed Dev state, see section 6.
 
 Why the three Prod services fail: `helm-values/prod.yaml` still contains `REPLACE_WITH_PROD_RDS_ENDPOINT` for customers, visits and vets. The failure is an unresolved placeholder, not a chart error. The placeholder cannot be filled yet because no Prod RDS instance exists, and Prod RDS has an unresolved backup-retention constraint (see [ADR-0015](adr/0015-rds-backup-and-storage-deviations.md)).
 
 Other limitations:
-- **No deployment from this chart is recorded** in the available project documentation, and no Dev workloads are recorded as verified in a cluster (see `docs/dev-deployment-readiness.md`, 2026-11-27). This guide did not check a live cluster.
+- **Dev is deployed from this chart through Argo CD** (section 6). Seven of the eight Dev applications are Synced and Healthy, and the PETPLAT-116 deployment and rollback test passed for `admin-server`. `genai-service-dev` is OutOfSync / Missing because the `openai-api-key` secret is not configured (not created during PETPLAT-116), so GenAI is not deployed and not all eight Dev applications are healthy. The record is in [dev-deployment-readiness.md](dev-deployment-readiness.md). **Nothing from this chart is deployed to Prod.**
 - **Prod images:** an earlier read-only AWS inspection (2026-12-04) found none of the 8 `petclinic-prod/{service}` ECR repositories, so no Prod images existed then. This guide does not re-check AWS, so confirm before relying on it. The `image.tag` lives in the shared service files, so Dev and Prod currently use the same tag (`e8b747a`), which was built and pushed for Dev.
-- **ArgoCD and CI are not implemented** (section 6).
-- **Metrics Server:** this repository contains no Metrics Server installation, and its live status in any cluster has not been checked. The Prod HPAs cannot scale without it.
+- **Prod Argo CD Applications are prepared but not applied** (section 6).
+- **CI tag-update workflow:** implemented in the repository. PETPLAT-116 did not validate it (it used manual tag commits), and its current verification status is not established there (see [dev-deployment-readiness.md](dev-deployment-readiness.md#verification-status-petplat-87)).
+- **Metrics Server:** Terraform manages it as the `metrics-server` EKS add-on, version `v0.9.1-eksbuild.4` (PETPLAT-72, `terraform/modules/eks/`). It was applied to `petclinic-dev` on 2026-12-17 and verified: add-on `ACTIVE`, Deployment 2/2 replicas ready, Metrics API available, `kubectl top nodes` and `kubectl top pods -A` working. It is not yet applied to prod. The Prod HPAs cannot scale without it.
 - **The chart has no Ingress template**; the Dev Ingress is a separate manifest.
-- The older Kustomize overlays in `k8s/overlays/` remain in the repository. This guide documents the Helm path only.
+- The older Kustomize overlays in `k8s/overlays/` remain in the repository for reference. Dev is deployed through Helm and Argo CD, and this guide documents the Helm path only.
