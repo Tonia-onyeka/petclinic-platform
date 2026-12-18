@@ -139,6 +139,43 @@ else
   fi
 fi
 
+# Karpenter (PETPLAT-73, dev only). Its nodes are not part of the managed node group.
+# KUBE_CONTEXT selects the kubeconfig context; the default is the name update-kubeconfig creates.
+karpenter_context() {
+  local account
+  account="$(aws sts get-caller-identity --query Account --output text | tr -d '\r')"
+  echo "${KUBE_CONTEXT:-arn:aws:eks:${REGION}:${account}:cluster/${CLUSTER_NAME}}"
+}
+
+# stop-env.sh deletes the NodePool; put it back once the controller runs again.
+restore_karpenter_nodepool() {
+  local ctx repo
+  local -a manifests
+  ctx="$(karpenter_context)"
+  if ! kubectl --context "${ctx}" --request-timeout=30s -n kube-system get deployment karpenter >/dev/null 2>&1; then
+    echo "  -> Karpenter is not installed, or the cluster is unreachable with context ${ctx}. Skipping."
+    return 0
+  fi
+  repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  manifests=(-f "${repo}/k8s/platform/karpenter/ec2nodeclass.yaml" -f "${repo}/k8s/platform/karpenter/nodepool.yaml")
+  # The Spot NodePool (PETPLAT-74) comes back with the rest, when the manifest exists.
+  if [[ -f "${repo}/k8s/platform/karpenter/nodepool-spot.yaml" ]]; then
+    manifests+=(-f "${repo}/k8s/platform/karpenter/nodepool-spot.yaml")
+  fi
+  if kubectl --context "${ctx}" -n kube-system rollout status deployment/karpenter --timeout=5m &&
+    kubectl --context "${ctx}" apply "${manifests[@]}"; then
+    echo "  -> NodePools restored."
+  else
+    echo "  -> NodePool not restored. Run: scripts/install-karpenter.sh --nodepool" >&2
+  fi
+}
+
+if [[ "$ENV" == "dev" ]]; then
+  echo ""
+  echo "Restoring the Karpenter NodePool"
+  restore_karpenter_nodepool
+fi
+
 echo ""
 echo "============================================"
 echo "  Environment ${ENV} is ready."

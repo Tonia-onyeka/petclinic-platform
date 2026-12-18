@@ -45,6 +45,52 @@ echo "  Region: ${REGION}"
 echo "============================================"
 echo ""
 
+# Karpenter (PETPLAT-73, dev only). Its nodes are not part of the managed node group.
+# KUBE_CONTEXT selects the kubeconfig context; the default is the name update-kubeconfig creates.
+karpenter_context() {
+  local account
+  account="$(aws sts get-caller-identity --query Account --output text | tr -d '\r')"
+  echo "${KUBE_CONTEXT:-arn:aws:eks:${REGION}:${account}:cluster/${CLUSTER_NAME}}"
+}
+
+karpenter_instances() {
+  aws ec2 describe-instances --region "${REGION}" \
+    --filters "Name=tag:kubernetes.io/cluster/${CLUSTER_NAME},Values=owned" \
+      "Name=tag-key,Values=karpenter.sh/nodepool" \
+      "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+    --query 'Reservations[].Instances[].InstanceId' --output text | tr -d '\r'
+}
+
+# Remove the NodePools while the controller still runs, so it drains and terminates its nodes.
+# Stops the script, before anything else is changed, if a Karpenter instance would be left running.
+remove_karpenter_nodes() {
+  local ctx remaining attempt
+  echo "[0/2] Removing Karpenter nodes"
+  ctx="$(karpenter_context)"
+  if kubectl --context "${ctx}" --request-timeout=30s get crd nodepools.karpenter.sh >/dev/null 2>&1; then
+    kubectl --context "${ctx}" delete nodepools.karpenter.sh --all --wait=true --timeout=10m
+  else
+    echo "  -> No NodePool CRD, or the cluster is unreachable with context ${ctx}."
+  fi
+  for attempt in $(seq 1 "${KARPENTER_WAIT_ATTEMPTS:-60}"); do
+    remaining="$(karpenter_instances)"
+    if [[ -z "${remaining}" ]]; then
+      echo "  -> No Karpenter instances."
+      return 0
+    fi
+    echo "  -> Waiting for Karpenter instances to terminate: ${remaining}"
+    sleep "${KARPENTER_WAIT_SECONDS:-10}"
+  done
+  echo "Error: Karpenter instances are still running: ${remaining}" >&2
+  echo "Nothing else was stopped. Check cluster access and the NodeClaims (docs/runbook.md)." >&2
+  exit 1
+}
+
+if [[ "$ENV" == "dev" ]]; then
+  remove_karpenter_nodes
+  echo ""
+fi
+
 # --- Stop RDS Instance ---
 echo "[1/2] Stopping RDS instance: ${RDS_INSTANCE_ID}"
 
