@@ -190,3 +190,24 @@ module "github_oidc" {
 
   tags = local.common_tags
 }
+
+# AWS side of Karpenter (PETPLAT-73, ADR-0018): controller role, node instance profile, interruption
+# queue and EventBridge rules. Dev only. The controller and the NodePool are installed separately.
+module "karpenter" {
+  source = "../../modules/karpenter"
+
+  project     = var.project
+  environment = var.environment
+  region      = var.aws_region
+
+  cluster_name      = module.eks.cluster_name
+  oidc_provider_arn = module.eks.oidc_provider_arn
+  oidc_provider_url = module.eks.oidc_provider_url
+  node_role_arn     = module.eks.node_role_arn
+  node_role_name    = module.eks.node_role_name
+
+  # The account has no EC2 Spot service-linked role yet (PETPLAT-74, ADR-0019).
+  create_spot_service_linked_role = true
+
+  tags = local.common_tags
+}

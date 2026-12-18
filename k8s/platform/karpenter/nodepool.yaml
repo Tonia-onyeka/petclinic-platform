@@ -1,0 +1,42 @@
+# NodePool for petclinic-dev (PETPLAT-73, ADR-0018). On-Demand only; Spot is PETPLAT-74.
+# The taint keeps application pods off: only pods that tolerate it can cause or use a node.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+  labels:
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+spec:
+  template:
+    spec:
+      taints:
+        - key: petclinic.io/karpenter
+          value: dedicated
+          effect: NoSchedule
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["arm64"]
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["t4g.small", "t4g.medium"]
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+  # One 2-vCPU node: the On-Demand vCPU quota (8) has room for no more.
+  limits:
+    cpu: "2"
+    memory: 4Gi
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 30s

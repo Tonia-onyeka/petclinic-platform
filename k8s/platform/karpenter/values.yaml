@@ -1,0 +1,26 @@
+# Helm values for the Karpenter 1.14.5 chart on petclinic-dev (PETPLAT-73, ADR-0018).
+# Installed by scripts/install-karpenter.sh, which adds the IRSA role annotation at run time
+# (the ARN contains the account ID, so it is not stored here).
+
+# One replica in dev. The chart's affinity keeps it off Karpenter's own nodes.
+replicas: 1
+
+serviceAccount:
+  # Must match the subject in the IAM role's trust policy (terraform/modules/karpenter).
+  name: karpenter
+
+settings:
+  clusterName: petclinic-dev
+  interruptionQueue: petclinic-dev-karpenter
+
+controller:
+  # The nodes use IMDS hop limit 1, so the pod cannot ask instance metadata for the region.
+  env:
+    - name: AWS_REGION
+      value: eu-central-1
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

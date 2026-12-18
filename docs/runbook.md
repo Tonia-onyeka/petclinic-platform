@@ -25,7 +25,8 @@
    - [Rollback test plan (outstanding PETPLAT-54 criterion)](#rollback-test-plan-outstanding-petplat-54-criterion)
 4. [Database initialization](#database-initialization-petplat-24)
 5. [DNS and Ingress](#dns-and-ingress-e-6)
-6. [Not covered yet](#not-covered-yet)
+6. [Karpenter node autoscaling](#karpenter-node-autoscaling-petplat-73)
+7. [Not covered yet](#not-covered-yet)
 
 ## Conventions and prerequisites
 
@@ -717,6 +718,109 @@ curl -sI https://petclinic-dev.tonettech.name.ng/
 ### Teardown
 
 Before stopping for a long period or destroying dev, follow [ADR-0016, Teardown order](adr/0016-dns-delegation-and-alb-record.md#teardown-order). `scripts/stop-env.sh` leaves the ALB running and billed.
+
+## Karpenter node autoscaling (PETPLAT-73)
+
+Dev only. Karpenter 1.14.5 creates and removes extra nodes outside the managed node group. Design, IAM, limits and open items are in [ADR-0018](adr/0018-karpenter-installation-and-iam.md). Terraform creates the IAM role, instance profile, queue and rules (`terraform/modules/karpenter/`); the scripts and manifests below install the rest (`k8s/platform/karpenter/`).
+
+**Limits:** the NodePool allows 2 vCPU and 4Gi, On-Demand only, and its taint `petclinic.io/karpenter=dedicated:NoSchedule` keeps application pods off. A Karpenter node uses the last vCPUs of the 8 vCPU On-Demand quota, so a node group rolling update cannot run at the same time.
+
+### Procedure: Install or upgrade Karpenter (PETPLAT-73)
+
+**When:** first install, or after changing the version, checksums or `k8s/platform/karpenter/values.yaml`.
+**Who:** infrastructure administrator with the `petclinic-bootstrap` profile and cluster access (see [Update the operator CIDR](#procedure-update-the-operator-cidr)).
+**Time:** 5 minutes.
+
+**Steps:**
+1. Apply the dev Terraform environment so the role, instance profile, queue and rules exist (saved plan first).
+2. Install the CRDs and the controller:
+   ```bash
+   scripts/install-karpenter.sh
+   ```
+3. Allow Karpenter to create nodes by applying the node class and NodePool:
+   ```bash
+   scripts/install-karpenter.sh --nodepool
+   ```
+
+**Verify:**
+```bash
+kubectl -n kube-system get deployment karpenter
+kubectl get ec2nodeclass,nodepool
+kubectl -n kube-system logs deployment/karpenter | grep -ciE 'AccessDenied|UnauthorizedOperation'
+```
+- The deployment is 1/1, both objects are `Ready`, and the count is 0.
+
+**Rollback:**
+- Follow [Remove Karpenter nodes](#procedure-remove-karpenter-nodes-before-stop-or-environment-teardown) first, then `helm uninstall karpenter karpenter-crd -n kube-system`.
+
+### Procedure: Test Karpenter scaling
+
+**When:** after an install or upgrade, to prove provisioning and consolidation.
+**Who:** infrastructure administrator.
+**Time:** 10 minutes. A `t4g.medium` runs for a few minutes (about $0.04 per hour).
+
+**Steps:**
+1. Check that no managed node has about 2500Mi of unrequested memory (the pod must not fit):
+   ```bash
+   kubectl describe nodes | grep -E '^Name:|memory  '
+   ```
+2. Create the test namespace and a deployment with 0 replicas, then scale it to 1:
+   ```bash
+   kubectl apply -f k8s/platform/karpenter/scale-test.yaml
+   kubectl -n karpenter-test scale deployment/scale-test --replicas=1
+   kubectl -n karpenter-test wait --for=condition=Available deployment/scale-test --timeout=420s
+   ```
+3. Remove the workload; Karpenter then removes its empty node:
+   ```bash
+   kubectl delete -f k8s/platform/karpenter/scale-test.yaml
+   ```
+
+**Verify:**
+```bash
+kubectl get nodeclaims -o wide
+kubectl -n kube-system logs deployment/karpenter | grep -E 'created nodeclaim|disrupting node|deleted nodeclaim'
+aws ec2 describe-instances --region eu-central-1 --filters "Name=tag-key,Values=karpenter.sh/nodepool" "Name=instance-state-name,Values=pending,running,stopping" --query 'Reservations[].Instances[].InstanceId' --output text
+```
+- During the test one NodeClaim exists and the log shows `created nodeclaim`. About 1 to 2 minutes after step 3 the log shows `disrupting node(s)` with `Empty`, then `deleted nodeclaim`, and the last command prints nothing.
+
+**Rollback:**
+- Never terminate the instance directly. Delete the namespace if step 3 was skipped, and if the node stays, follow [Remove Karpenter nodes](#procedure-remove-karpenter-nodes-before-stop-or-environment-teardown).
+
+### Procedure: Remove Karpenter nodes before stop or environment teardown
+
+**When:** before destroying the environment with Terraform, before uninstalling Karpenter, and whenever `scripts/stop-env.sh dev` cannot reach the cluster. The stop script does this itself and stops before changing anything if an instance stays up.
+**Who:** infrastructure administrator.
+**Time:** 5 minutes.
+
+**Steps:**
+1. Delete the NodePools while the controller is running, so it drains and terminates its nodes:
+   ```bash
+   kubectl delete nodepools.karpenter.sh --all --wait=true --timeout=10m
+   ```
+
+**Verify:**
+```bash
+kubectl get nodeclaims
+aws ec2 describe-instances --region eu-central-1 --filters "Name=tag-key,Values=karpenter.sh/nodepool" "Name=instance-state-name,Values=pending,running,stopping,stopped" --query 'Reservations[].Instances[].InstanceId' --output text
+```
+- Both print nothing. Karpenter nodes are not part of the node group, so scaling the node group to 0 does not stop them, and they keep billing.
+
+**Rollback:**
+- `scripts/install-karpenter.sh --nodepool` recreates the node class and NodePool. `scripts/start-env.sh dev` does the same after a stop.
+
+### Karpenter validation evidence (dev)
+
+| Check | Result (2026-12-17 and 2026-12-18) |
+|-------|------------------------------------|
+| Terraform | 20 resources added, 0 changed, 0 destroyed; role trust, 4 policies, instance profile, queue and 4 rules verified in AWS |
+| Install | Controller 1/1 with 0 restarts; 4 CRDs; `EC2NodeClass` and `NodePool` `Ready`; 0 errors and 0 AccessDenied in the controller log |
+| Scale-up | One 2500Mi pod; NodeClaim created, launched, registered and initialized within 33 seconds of the first log line; pod running after about 150 seconds on an On-Demand `t4g.medium` |
+| Scale-down | `disrupting node(s)` (`Empty`) 45 seconds after the workload was removed; node and NodeClaim deleted; instance terminated about 91 seconds after scale-down |
+| Cleanup | 0 NodeClaims, 3 managed instances, no leftover volumes or interfaces; 39 application pods unchanged |
+
+**Not verified:** a live `stop-env.sh` and `start-env.sh` run (tested only with stubbed `aws` and `kubectl`), and delivery of interruption events from the queue to the controller. Details are under Limitations in the ADR.
+
+**Lesson:** the first test node ran for about 12 hours because the operator's public IP changed and the API became unreachable. Check the CIDR allow-list before leaving a test running.
 
 ## Not covered yet
 

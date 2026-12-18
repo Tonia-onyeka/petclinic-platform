@@ -174,3 +174,24 @@ output "github_actions_role_arn" {
   description = "ARN of the GitHub Actions OIDC role (petclinic-github-actions-role). Set it as the GitHub Secret AWS_ROLE_ARN in the application repository. Not a secret."
   value       = module.github_oidc.role_arn
 }
+
+# Karpenter (PETPLAT-73): inputs of the Helm release and the EC2NodeClass.
+output "karpenter_version" {
+  description = "Karpenter chart version the dev permissions were written for."
+  value       = module.karpenter.karpenter_version
+}
+
+output "karpenter_role_arn" {
+  description = "IRSA role ARN of the Karpenter controller (dev)."
+  value       = module.karpenter.karpenter_role_arn
+}
+
+output "karpenter_queue_name" {
+  description = "Karpenter interruption queue name (dev)."
+  value       = module.karpenter.karpenter_queue_name
+}
+
+output "karpenter_instance_profile_name" {
+  description = "Instance profile for Karpenter nodes (dev)."
+  value       = module.karpenter.karpenter_instance_profile_name
+}

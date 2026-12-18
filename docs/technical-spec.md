@@ -1077,7 +1077,7 @@ Ownership: the `eks` module creates the OIDC provider and the EBS CSI role (PETP
 | `petclinic-{env}-lb-controller-role` | `aws-load-balancer-controller` | `kube-system` | AWS Load Balancer Controller IAM policy (managed) | ALB Controller |
 | `petclinic-{env}-ebs-csi-role` | `ebs-csi-controller-sa` | `kube-system` | `AmazonEBSCSIDriverPolicy` (AWS managed) | EBS CSI Driver |
 | `petclinic-{env}-argocd-role` | `argocd-server` | `argocd` | Minimal: only needed if ArgoCD accesses AWS resources directly (optional) | ArgoCD |
-| `petclinic-{env}-karpenter-role` | `karpenter` | `kube-system` | Karpenter controller policy: `ec2:*`, `iam:PassRole`, `ssm:GetParameter`, `pricing:GetProducts`, `sqs:*`, `eks:DescribeCluster` (scoped) | Karpenter |
+| `petclinic-{env}-karpenter-role` | `karpenter` | `kube-system` | Four tag-scoped customer managed policies; no `ec2:*` or `sqs:*` (PETPLAT-73, [ADR-0018](adr/0018-karpenter-installation-and-iam.md)) | Karpenter |
 
 ### IRSA Trust Policy Template
 
@@ -1402,6 +1402,9 @@ Provisions the IAM roles, SQS queue, and EventBridge rules needed for Karpenter.
 | `cluster_name` | string | EKS cluster name | — |
 | `oidc_provider_arn` | string | OIDC provider ARN (for IRSA) | — |
 | `node_role_arn` | string | Node IAM role ARN (for Karpenter-managed nodes) | — |
+| `node_role_name` | string | Node IAM role name, for the instance profile | — |
+| `oidc_provider_url` | string | OIDC issuer without `https://` | — |
+| `region` | string | AWS region | `"eu-central-1"` |
 | `tags` | map(string) | Additional tags | `{}` |
 
 | Output | Type | Description |
@@ -1409,6 +1412,10 @@ Provisions the IAM roles, SQS queue, and EventBridge rules needed for Karpenter.
 | `karpenter_role_arn` | string | Karpenter controller IRSA role ARN |
 | `karpenter_queue_name` | string | SQS interruption queue name |
 | `karpenter_instance_profile_name` | string | Instance profile for Karpenter-launched nodes |
+| `karpenter_version` | string | Chart version the policies were written for (`1.14.5`) |
+| `namespace`, `service_account_name` | string | Service account the role trusts |
+
+Wired into dev only (PETPLAT-73). The Helm charts, `NodePool` and `EC2NodeClass` are installed outside Terraform: see [ADR-0018](adr/0018-karpenter-installation-and-iam.md), which also lists where the implementation differs from the examples above.
 
 ## Helm Charts
 
@@ -1665,7 +1672,7 @@ spec:
         kubernetes.io/cluster/petclinic-{env}: "shared"
   securityGroupSelectorTerms:
     - tags:
-        Name: "petclinic-{env}-node-sg"
+        Name: "petclinic-{env}-eks-node-sg"
   instanceProfile: "petclinic-{env}-karpenter-node-profile"
   blockDeviceMappings:
     - deviceName: /dev/xvda
@@ -1698,3 +1705,4 @@ Architecture Decision Records are stored in `docs/adr/`.
 | ADR-0012 | ALB `ip` target type and Terraform-owned ALB security groups | Accepted | ALB targets pod IPs on 8080; no NodePort rules. Terraform owns the ALB SG and ALB-to-node rules; the Ingress sets `security-groups` and `manage-backend-security-group-rules: "false"`. Node group must use the Terraform node SG. |
 | ADR-0013 | EKS Kubernetes 1.36 with AL2023 ARM64 nodes | Accepted | Replaces the 1.29 and `AL2_ARM_64` values (both past AWS support). Upgrade policy `STANDARD`: the control plane auto-upgrades at end of standard support; nodes do not. Add-on versions are pinned per Kubernetes version. Details: `docs/adr/0013-eks-1-36-al2023-arm64-nodes.md`. |
 | ADR-0014 | EKS endpoint, access and encryption posture | Accepted | Public and private API endpoint with restricted public CIDRs; explicit access entries with creator admin disabled; AWS-owned key for secrets envelope encryption (no customer KMS key); IMDSv2 with configurable hop limit (default 1); control-plane log group with 7-day (dev) and 30-day (prod) retention. Details: `docs/adr/0014-eks-endpoint-access-and-encryption-posture.md`. |
+| ADR-0018 | Karpenter version, IAM and installation boundary | Accepted (dev only) | Karpenter 1.14.5 LTS; AWS resources in Terraform (dev only), charts and CRs outside it; tag-scoped policies; On-Demand only until PETPLAT-74. Details: `docs/adr/0018-karpenter-installation-and-iam.md`. |

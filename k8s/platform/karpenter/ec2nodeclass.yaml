@@ -1,0 +1,40 @@
+# EC2NodeClass for petclinic-dev (PETPLAT-73, ADR-0018). Matches the managed node group's
+# AMI release, IMDS settings and encrypted root volume.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: default
+  labels:
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/part-of: petclinic
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/component: infrastructure
+spec:
+  # Pinned, never @latest: a new alias version replaces Karpenter nodes.
+  amiSelectorTerms:
+    - alias: al2023@v20261210
+  # Created by terraform/modules/karpenter around the managed nodes' IAM role.
+  instanceProfile: petclinic-dev-karpenter-node-profile
+  subnetSelectorTerms:
+    - tags:
+        kubernetes.io/cluster/petclinic-dev: shared
+  securityGroupSelectorTerms:
+    - tags:
+        Name: petclinic-dev-eks-node-sg
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: 20Gi
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+  tags:
+    Name: petclinic-dev-karpenter-node
+    Project: petclinic
+    Environment: dev
+    # These instances are created by Karpenter, not Terraform (ADR-0018).
+    ManagedBy: karpenter
