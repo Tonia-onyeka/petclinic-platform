@@ -315,6 +315,63 @@ resource "aws_eks_node_group" "this" {
   ]
 }
 
+# Optional second managed node group for a blue-green change of instance type. The primary group
+# (aws_eks_node_group.this) is never replaced: its instance types cannot change in place, so a
+# new group with a different name runs beside it and the primary group is removed later in a
+# separate plan. It shares the primary group's role, launch template, subnets, labels and taints.
+# Do not change the launch template while both groups exist: both groups are pinned to its
+# latest version and would roll their nodes.
+resource "aws_eks_node_group" "additional" {
+  count = var.additional_node_group == null ? 0 : 1
+
+  cluster_name    = aws_eks_cluster.this.name
+  node_group_name = "${local.name_prefix}-nodes-${var.additional_node_group.name_suffix}"
+  node_role_arn   = aws_iam_role.node.arn
+
+  subnet_ids = var.subnet_ids
+
+  ami_type       = var.node_ami_type
+  capacity_type  = "ON_DEMAND"
+  instance_types = var.additional_node_group.instance_types
+
+  labels = local.node_labels
+
+  scaling_config {
+    min_size     = var.additional_node_group.min_size
+    max_size     = var.additional_node_group.max_size
+    desired_size = var.additional_node_group.desired_size
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  launch_template {
+    id      = aws_launch_template.node.id
+    version = aws_launch_template.node.latest_version
+  }
+
+  dynamic "taint" {
+    for_each = var.node_taints
+
+    content {
+      key    = taint.value.key
+      value  = taint.value.value
+      effect = taint.value.effect
+    }
+  }
+
+  tags = merge(local.common_tags, {
+    Name = "${local.name_prefix}-nodes-${var.additional_node_group.name_suffix}"
+  })
+
+  depends_on = [
+    aws_iam_role_policy_attachment.node,
+    aws_eks_addon.vpc_cni,
+    aws_eks_addon.kube_proxy,
+  ]
+}
+
 # ---------------------------------------------------------------------------
 # Cluster access (PETPLAT-14)
 # Spec: docs/technical-spec.md#cluster-access. Decision: ADR-0014.
@@ -381,6 +438,11 @@ resource "aws_eks_addon" "vpc_cni" {
   cluster_name  = aws_eks_cluster.this.name
   addon_name    = "vpc-cni"
   addon_version = var.addon_versions.vpc_cni
+
+  # PETPLAT-67: enforce Kubernetes NetworkPolicies (standard mode).
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+  })
 
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
@@ -490,4 +552,34 @@ resource "aws_eks_addon" "ebs_csi_driver" {
     aws_eks_node_group.this,
     aws_iam_role_policy_attachment.ebs_csi,
   ]
+}
+
+# PETPLAT-72: Metrics Server (community add-on) for kubectl top and HPA. It needs no IAM role.
+# It runs pods, so it waits for the node group like coredns.
+resource "aws_eks_addon" "metrics_server" {
+  cluster_name  = aws_eks_cluster.this.name
+  addon_name    = "metrics-server"
+  addon_version = var.addon_versions.metrics_server
+
+  # Requests and limits of the metrics-server container (add-on schema: resources).
+  configuration_values = jsonencode({
+    resources = {
+      requests = {
+        cpu    = "50m"
+        memory = "128Mi"
+      }
+      limits = {
+        memory = "512Mi"
+      }
+    }
+  })
+
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+
+  tags = merge(local.common_tags, {
+    Name = "${local.name_prefix}-addon-metrics-server"
+  })
+
+  depends_on = [aws_eks_node_group.this]
 }

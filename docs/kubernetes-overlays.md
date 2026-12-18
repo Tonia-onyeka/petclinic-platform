@@ -89,7 +89,7 @@ Prod only (`k8s/overlays/prod/hpa.yaml`, `autoscaling/v2`, CPU utilization 70%).
 | vets-service | 2 | 4 |
 | genai-service | 1 | 3 |
 
-- **Metrics Server is required and is not in this repository** (no manifest, script or EKS add-on). Install and verify it under PETPLAT-72. Until then the HPAs show `<unknown>` and do not scale.
+- **Metrics Server is required.** Terraform manages it as the `metrics-server` EKS add-on, version `v0.9.1-eksbuild.4` (PETPLAT-72, `terraform/modules/eks/`). It was applied to `petclinic-dev` on 2026-12-17 and verified: add-on `ACTIVE`, Deployment 2/2 replicas ready, Metrics API available, `kubectl top nodes` and `kubectl top pods -A` working. It is not yet applied to prod; apply and verify it there before relying on the HPAs. Until then the HPAs show `<unknown>` and do not scale.
 - Check after installation: `kubectl get apiservice v1beta1.metrics.k8s.io` and `kubectl get hpa -n petclinic-prod`.
 - Utilization is relative to the request (100m for most services), so JVM startup load can trigger scale-up.
 - Re-applying the overlay resets scaled Deployments to the overlay replica count. The Helm chart should omit `replicas` when autoscaling is enabled.

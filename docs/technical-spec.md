@@ -271,6 +271,7 @@ Created from EKS cluster identity issuer URL (`aws_iam_openid_connect_provider`,
 | `kube-proxy` | Network proxy | No |
 | `vpc-cni` | Pod networking | No |
 | `aws-ebs-csi-driver` | EBS PersistentVolumes (Prometheus, Grafana) | Yes (`AmazonEBSCSIDriverPolicy`) |
+| `metrics-server` (community add-on) | Resource metrics for `kubectl top` and HPA (PETPLAT-72) | No |
 
 Add-on versions are pinned (not `latest`) in the `addon_versions` input; pinned versions are specific to the cluster Kubernetes version. Resolve conflicts strategy: `OVERWRITE` for initial setup (`resolve_conflicts_on_create`). The module also uses `OVERWRITE` for `resolve_conflicts_on_update`, so a later version change overwrites hand-made changes to an add-on; whether updates should use another strategy after the initial setup is an open decision.
 
@@ -279,15 +280,18 @@ Add-on versions are pinned (not `latest`) in the `addon_versions` input; pinned 
 | `vpc-cni` | `v1.23.2-eksbuild.12` | AWS documentation, "Amazon VPC CNI versions" table (checked 2026-11-23) |
 | `kube-proxy` | `v1.36.0-eksbuild.65` | AWS documentation, "kube-proxy versions" table (checked 2026-11-23) |
 | `coredns` | `v1.14.7-eksbuild.35` | AWS documentation, "CoreDNS versions" table (checked 2026-11-23) |
+| `metrics-server` | `v0.9.1-eksbuild.4` | `DescribeAddonVersions` API, AWS default for 1.36 (checked 2026-12-17) |
 | `aws-ebs-csi-driver` | **Not pinned: required input, no default** | AWS does not publish this version per Kubernetes version in its documentation. Look it up with `aws eks describe-addon-versions --addon-name aws-ebs-csi-driver --kubernetes-version 1.36` |
 
 The three defaults come from the "latest version" tables in the AWS documentation. They have **not** been confirmed with the `DescribeAddonVersions` API: the `petclinic-bootstrap` profile is denied `eks:DescribeAddonVersions`. An invalid version fails at apply time (the add-on call is rejected). A valid but unintended version (for example an older build) would install without error, so review the plan before applying.
+
+`metrics-server` is requested at 50m CPU and 128Mi memory, with a 512Mi memory limit, set through the add-on configuration (`resources`). The replica count is the add-on default (2). Its version default applies to dev and prod; override it with `addon_versions.metrics_server`.
 
 The `kube-proxy` pin must start with `v<cluster_version>.` (checked by a precondition on the add-on). Consequently a Kubernetes version upgrade changes `cluster_version` and `addon_versions.kube_proxy` **together in one plan**: a plan that changes only one of them is refused. Terraform orders the add-on after the cluster upgrade because the add-on depends on the cluster. Upgrade procedure: [`docs/runbook.md`](runbook.md).
 
 The cluster is created with `bootstrap_self_managed_addons = true`, so EKS installs the default `vpc-cni`, `kube-proxy` and `coredns` add-ons itself. The `aws_eks_addon` resources (PETPLAT-84) adopt them with `OVERWRITE`. This setting is fixed at cluster creation; do not change it on an existing cluster.
 
-Creation order: `vpc-cni` and `kube-proxy` first (nodes need them to become Ready), then the managed node group, then `coredns` and `aws-ebs-csi-driver` (they run pods and stay degraded until nodes exist). `vpc-cni` uses the node role's `AmazonEKS_CNI_Policy` (no IRSA, as in the table above). The order is expressed with `depends_on` and cannot be seen by `terraform test`; check it with `terraform -chdir=terraform/modules/eks graph` (each `A -> B` edge means A depends on B) and confirm during the dev deployment.
+Creation order: `vpc-cni` and `kube-proxy` first (nodes need them to become Ready), then the managed node group, then `coredns`, `aws-ebs-csi-driver` and `metrics-server` (they run pods and stay degraded until nodes exist). `vpc-cni` uses the node role's `AmazonEKS_CNI_Policy` (no IRSA, as in the table above). The order is expressed with `depends_on` and cannot be seen by `terraform test`; check it with `terraform -chdir=terraform/modules/eks graph` (each `A -> B` edge means A depends on B) and confirm during the dev deployment.
 
 Creation waits for each add-on to become `ACTIVE`. In AWS provider 5.100.0 a `DEGRADED` add-on is treated as still pending, not as a failure, and the create and update timeouts default to 20 minutes (provider source, `internal/service/eks/addon.go`, tag v5.100.0). An add-on that stays degraded, for example because its pods cannot be scheduled for lack of capacity, ends in a timeout error.
 
@@ -1277,7 +1281,7 @@ scripts/build-push.sh --app-dir ../spring-petclinic-microservices --tag "$(git -
 | `public_access_cidrs` | list(string) | CIDRs allowed to reach the public API endpoint; empty list and `0.0.0.0/0` rejected | — (required) |
 | `log_retention_days` | number | Retention of the control-plane log group | `7` (prod sets `30`) |
 | `access_entries` | map(object) | Explicit EKS access entries: `principal_arn` and optional `policy_arn` (default `AmazonEKSClusterAdminPolicy`); at least one administrator entry required | — (required) |
-| `addon_versions` | object | Pinned versions: `vpc_cni`, `kube_proxy`, `coredns` (optional) and `aws_ebs_csi_driver` (required). The `kube_proxy` version must start with `v<cluster_version>.` | `vpc_cni`, `kube_proxy`, `coredns`: pinned for 1.36; `aws_ebs_csi_driver`: none |
+| `addon_versions` | object | Pinned versions: `vpc_cni`, `kube_proxy`, `coredns`, `metrics_server` (optional) and `aws_ebs_csi_driver` (required). The `kube_proxy` version must start with `v<cluster_version>.` | `vpc_cni`, `kube_proxy`, `coredns`, `metrics_server`: pinned for 1.36; `aws_ebs_csi_driver`: none |
 | `node_instance_types` | list(string) | Instance types for nodes | `["t4g.small"]` |
 | `node_ami_type` | string | AMI type for nodes; only `AL2023_ARM_64_STANDARD` is accepted | `"AL2023_ARM_64_STANDARD"` |
 | `node_min_size` | number | Min node count | `2` |

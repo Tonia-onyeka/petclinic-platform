@@ -18,8 +18,8 @@ access_entries = {
   }
 }
 
-# aws_ebs_csi_driver is required. vpc_cni, kube_proxy and coredns default to the Kubernetes 1.36
-# versions pinned in the eks module; set them only to override.
+# aws_ebs_csi_driver is required. vpc_cni, kube_proxy, coredns and metrics_server default to the
+# Kubernetes 1.36 versions pinned in the eks module; set them only to override.
 addon_versions = {
   aws_ebs_csi_driver = "<EBS_CSI_VERSION>"
 }

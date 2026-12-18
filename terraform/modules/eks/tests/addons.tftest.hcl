@@ -37,7 +37,7 @@ variables {
 
 # --- add-on resources ------------------------------------------------------------------
 
-run "four_managed_addons" {
+run "five_managed_addons" {
   command = plan
 
   assert {
@@ -45,14 +45,15 @@ run "four_managed_addons" {
       aws_eks_addon.vpc_cni.addon_name == "vpc-cni" &&
       aws_eks_addon.kube_proxy.addon_name == "kube-proxy" &&
       aws_eks_addon.coredns.addon_name == "coredns" &&
-      aws_eks_addon.ebs_csi_driver.addon_name == "aws-ebs-csi-driver"
+      aws_eks_addon.ebs_csi_driver.addon_name == "aws-ebs-csi-driver" &&
+      aws_eks_addon.metrics_server.addon_name == "metrics-server"
     )
-    error_message = "The four add-ons vpc-cni, kube-proxy, coredns and aws-ebs-csi-driver must be managed."
+    error_message = "The five add-ons vpc-cni, kube-proxy, coredns, aws-ebs-csi-driver and metrics-server must be managed."
   }
 
   assert {
     condition = alltrue([
-      for a in [aws_eks_addon.vpc_cni, aws_eks_addon.kube_proxy, aws_eks_addon.coredns, aws_eks_addon.ebs_csi_driver] :
+      for a in [aws_eks_addon.vpc_cni, aws_eks_addon.kube_proxy, aws_eks_addon.coredns, aws_eks_addon.ebs_csi_driver, aws_eks_addon.metrics_server] :
       a.cluster_name == "petclinic-dev"
     ])
     error_message = "All add-ons must belong to the petclinic-dev cluster."
@@ -67,7 +68,8 @@ run "default_versions_pinned_for_1_36" {
       aws_eks_addon.vpc_cni.addon_version == "v1.23.2-eksbuild.12" &&
       aws_eks_addon.kube_proxy.addon_version == "v1.36.0-eksbuild.65" &&
       aws_eks_addon.coredns.addon_version == "v1.14.7-eksbuild.35" &&
-      aws_eks_addon.ebs_csi_driver.addon_version == "v1.99.0-eksbuild.1"
+      aws_eks_addon.ebs_csi_driver.addon_version == "v1.99.0-eksbuild.1" &&
+      aws_eks_addon.metrics_server.addon_version == "v0.9.1-eksbuild.4"
     )
     error_message = "Defaults must be the documented 1.36 versions; the EBS CSI version comes from the caller."
   }
@@ -78,10 +80,39 @@ run "overwrite_conflict_resolution" {
 
   assert {
     condition = alltrue([
-      for a in [aws_eks_addon.vpc_cni, aws_eks_addon.kube_proxy, aws_eks_addon.coredns, aws_eks_addon.ebs_csi_driver] :
+      for a in [aws_eks_addon.vpc_cni, aws_eks_addon.kube_proxy, aws_eks_addon.coredns, aws_eks_addon.ebs_csi_driver, aws_eks_addon.metrics_server] :
       a.resolve_conflicts_on_create == "OVERWRITE" && a.resolve_conflicts_on_update == "OVERWRITE"
     ])
     error_message = "Every add-on must use OVERWRITE for create and update conflicts."
+  }
+}
+
+run "metrics_server_resources" {
+  command = plan
+
+  assert {
+    condition = (
+      jsondecode(aws_eks_addon.metrics_server.configuration_values).resources.requests.cpu == "50m" &&
+      jsondecode(aws_eks_addon.metrics_server.configuration_values).resources.requests.memory == "128Mi" &&
+      jsondecode(aws_eks_addon.metrics_server.configuration_values).resources.limits.memory == "512Mi"
+    )
+    error_message = "Metrics Server must have the project's resource requests and memory limit."
+  }
+}
+
+run "metrics_server_version_override" {
+  command = plan
+
+  variables {
+    addon_versions = {
+      metrics_server     = "v0.9.1-eksbuild.3"
+      aws_ebs_csi_driver = "v1.99.0-eksbuild.1"
+    }
+  }
+
+  assert {
+    condition     = aws_eks_addon.metrics_server.addon_version == "v0.9.1-eksbuild.3"
+    error_message = "addon_versions.metrics_server must override the pinned default."
   }
 }
 

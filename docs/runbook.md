@@ -1,6 +1,6 @@
 # Petclinic Platform Runbook
 
-**Last Updated:** 2026-12-10
+**Last Updated:** 2026-12-17
 **Purpose:** Day-to-day operating procedures for the Petclinic platform on AWS. This version covers cluster access (PETPLAT-14), EKS add-on upgrades (PETPLAT-84), building and pushing the ARM64 service images to ECR (PETPLAT-21, PETPLAT-85), the database initialization of the shared `petclinic` RDS database (PETPLAT-24), and image rollback procedures (PETPLAT-54, documented but not yet tested); deploy and scaling procedures are added by later stories.
 
 **Related:** [Docker Build (spec)](technical-spec.md#docker-build), [ECR Container Registry (spec)](technical-spec.md#ecr-container-registry), [Cluster Access (spec)](technical-spec.md#cluster-access), [EKS Managed Add-ons (spec)](technical-spec.md#eks-managed-add-ons), [ADR-0014](adr/0014-eks-endpoint-access-and-encryption-posture.md), Terraform module `terraform/modules/eks/`
@@ -269,10 +269,10 @@ kubectl get nodes
 **Who:** infrastructure administrator with Terraform apply rights, and the IAM permissions `eks:DescribeAddonVersions` (step 1) and `eks:DescribeAddon` (verify step).
 **Time:** 30 minutes per environment, plus the upgrade itself.
 
-Add-ons are managed by Terraform with pinned versions (`addon_versions`): `vpc_cni`, `kube_proxy`, `coredns` and `aws_ebs_csi_driver`. Versions belong to one Kubernetes version, so re-check all four whenever `cluster_version` changes. Upgrade one Kubernetes minor version at a time. The `kube_proxy` version must start with `v<cluster_version>.`; the module refuses a mismatch.
+Add-ons are managed by Terraform with pinned versions (`addon_versions`): `vpc_cni`, `kube_proxy`, `coredns`, `metrics_server` and `aws_ebs_csi_driver`. Versions belong to one Kubernetes version, so re-check all five whenever `cluster_version` changes. Upgrade one Kubernetes minor version at a time. The `kube_proxy` version must start with `v<cluster_version>.`; the module refuses a mismatch.
 
 **Steps:**
-1. List the versions compatible with the target Kubernetes version. `default` marks the version AWS recommends. Repeat for each add-on (`vpc-cni`, `kube-proxy`, `coredns`, `aws-ebs-csi-driver`):
+1. List the versions compatible with the target Kubernetes version. `default` marks the version AWS recommends. Repeat for each add-on (`vpc-cni`, `kube-proxy`, `coredns`, `metrics-server`, `aws-ebs-csi-driver`):
    ```bash
    aws eks describe-addon-versions --addon-name <ADDON_NAME> --kubernetes-version <TARGET_K8S_VERSION> --region eu-central-1 --query 'addons[].addonVersions[].{version:addonVersion,default:compatibilities[0].defaultVersion}' --output table
    ```
@@ -283,11 +283,12 @@ Add-ons are managed by Terraform with pinned versions (`addon_versions`): `vpc_c
      vpc_cni            = "<VPC_CNI_VERSION>"
      kube_proxy         = "<KUBE_PROXY_VERSION>"
      coredns            = "<COREDNS_VERSION>"
+     metrics_server     = "<METRICS_SERVER_VERSION>"
      aws_ebs_csi_driver = "<EBS_CSI_VERSION>"
    }
    ```
 3. Decide what the plan changes:
-   - **Kubernetes version upgrade:** change `cluster_version` and `addon_versions.kube_proxy` **together in one plan**. The module refuses a plan that changes only one of them (the `kube_proxy` version must start with `v<cluster_version>.`). Terraform upgrades the control plane first and the add-ons after it, because the add-ons depend on the cluster. Change the other three add-on versions in the same plan, or in a second plan afterwards. The node group is upgraded last, as a separate step (ADR-0013; the node group version is not tracked automatically).
+   - **Kubernetes version upgrade:** change `cluster_version` and `addon_versions.kube_proxy` **together in one plan**. The module refuses a plan that changes only one of them (the `kube_proxy` version must start with `v<cluster_version>.`). Terraform upgrades the control plane first and the add-ons after it, because the add-ons depend on the cluster. Change the other four add-on versions in the same plan, or in a second plan afterwards. The node group is upgraded last, as a separate step (ADR-0013; the node group version is not tracked automatically).
    - **Add-on update only (same Kubernetes version):** change only the add-on versions.
 4. Save a plan, review it (expect only the changed add-ons and, for a Kubernetes version upgrade, the cluster), and apply that exact file:
    ```bash
@@ -312,6 +313,7 @@ aws eks describe-addon --cluster-name petclinic-{env} --addon-name <ADDON_NAME> 
 kubectl get pods -n kube-system
 ```
 - Each add-on is `ACTIVE` with the pinned version and no issues, and the `kube-system` pods are `Running`.
+- For `metrics-server` (PETPLAT-72), `kubectl get apiservice v1beta1.metrics.k8s.io` shows `True`, and `kubectl top nodes` and `kubectl top pods -A` return values.
 
 **Rollback:**
 - Set the previous version in `terraform.tfvars` and apply a new saved plan. Downgrading across a minor version is not supported by some add-ons; check the add-on's release notes before relying on it.

@@ -282,6 +282,7 @@ variable "addon_versions" {
     vpc_cni            = optional(string, "v1.23.2-eksbuild.12")
     kube_proxy         = optional(string, "v1.36.0-eksbuild.65")
     coredns            = optional(string, "v1.14.7-eksbuild.35")
+    metrics_server     = optional(string, "v0.9.1-eksbuild.4")
     aws_ebs_csi_driver = string
   })
 
@@ -309,4 +310,41 @@ variable "tags" {
   description = "Additional tags merged with the mandatory Project, Environment, and ManagedBy tags."
   type        = map(string)
   default     = {}
+}
+
+variable "additional_node_group" {
+  description = "Optional second managed node group, used for a blue-green change of instance type without replacing the primary group (aws_eks_node_group.this). null (the default) creates nothing. It reuses the primary group's IAM role, launch template, subnets, labels and taints."
+  type = object({
+    name_suffix    = string
+    instance_types = list(string)
+    min_size       = number
+    max_size       = number
+    desired_size   = number
+  })
+  default = null
+
+  validation {
+    condition     = var.additional_node_group == null ? true : can(regex("^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$", var.additional_node_group.name_suffix))
+    error_message = "additional_node_group.name_suffix must be 1-30 lowercase letters, digits or hyphens, starting and ending with a letter or digit."
+  }
+
+  validation {
+    condition = var.additional_node_group == null ? true : (
+      length(var.additional_node_group.instance_types) >= 1 &&
+      alltrue([for t in var.additional_node_group.instance_types : can(regex("^[a-z]+[0-9]+g[a-z]*\\.[a-z0-9]+$", t))])
+    )
+    error_message = "additional_node_group.instance_types must contain at least one Graviton (ARM64) instance type such as t4g.medium; x86 types cannot run the ARM64 AMI."
+  }
+
+  validation {
+    condition = var.additional_node_group == null ? true : (
+      var.additional_node_group.min_size >= 1 &&
+      floor(var.additional_node_group.min_size) == var.additional_node_group.min_size &&
+      floor(var.additional_node_group.max_size) == var.additional_node_group.max_size &&
+      floor(var.additional_node_group.desired_size) == var.additional_node_group.desired_size &&
+      var.additional_node_group.min_size <= var.additional_node_group.desired_size &&
+      var.additional_node_group.desired_size <= var.additional_node_group.max_size
+    )
+    error_message = "additional_node_group sizes must be whole numbers with 1 <= min_size <= desired_size <= max_size."
+  }
 }

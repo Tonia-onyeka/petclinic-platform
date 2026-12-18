@@ -69,3 +69,10 @@ output "ebs_csi_role_arn" {
   description = "ARN of the IRSA role used by the EBS CSI driver controller."
   value       = aws_iam_role.ebs_csi.arn
 }
+
+# Optional second managed node group (blue-green instance type change). null when disabled.
+
+output "additional_node_group_name" {
+  description = "Name of the additional managed node group, or null when additional_node_group is not set."
+  value       = one(aws_eks_node_group.additional[*].node_group_name)
+}

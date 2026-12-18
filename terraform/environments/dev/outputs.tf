@@ -67,6 +67,11 @@ output "eks_node_group_name" {
   value       = module.eks.node_group_name
 }
 
+output "eks_additional_node_group_name" {
+  description = "Additional managed node group name (dev), or null when not enabled."
+  value       = module.eks.additional_node_group_name
+}
+
 output "eks_node_role_arn" {
   description = "Node IAM role ARN (dev)."
   value       = module.eks.node_role_arn

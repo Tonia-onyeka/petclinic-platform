@@ -51,11 +51,12 @@ variable "access_entries" {
 }
 
 variable "addon_versions" {
-  description = "Pinned EKS add-on versions. aws_ebs_csi_driver is required (no default); the other three default to the 1.36 versions pinned in the eks module when left unset."
+  description = "Pinned EKS add-on versions. aws_ebs_csi_driver is required (no default); the other four default to the 1.36 versions pinned in the eks module when left unset."
   type = object({
     vpc_cni            = optional(string, "v1.23.2-eksbuild.12")
     kube_proxy         = optional(string, "v1.36.0-eksbuild.65")
     coredns            = optional(string, "v1.14.7-eksbuild.35")
+    metrics_server     = optional(string, "v0.9.1-eksbuild.4")
     aws_ebs_csi_driver = string
   })
 }
